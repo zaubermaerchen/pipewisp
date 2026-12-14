@@ -7,7 +7,6 @@ package pipewisp
 import (
 	"errors"
 	"os"
-	"os/signal"
 	"syscall"
 )
 
@@ -16,13 +15,13 @@ const windowsErrorNoData = syscall.Errno(0xe8) // ERROR_NO_DATA (232): The pipe 
 // pipewisp uses POSIX-compatible signal statuses for its cross-platform CLI contract.
 const signalExitCodeBase = 128
 
-func subscribePassthroughSignals() (*signalTracker, func()) {
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt)
-	return &signalTracker{signals: signals}, func() {
-		signal.Stop(signals)
-	}
+func subscribePassthroughSignals(gate *diagnosticGate) (*signalTracker, func()) {
+	return forwardSignals(gate, os.Interrupt)
 }
+
+// reraise does nothing: Windows has no equivalent, so Ctrl-C ends with exit
+// status 130 (SPEC §8.5, Q-3).
+func reraise(os.Signal) {}
 
 // SubscribeSIGPIPE is a no-op: Windows has no SIGPIPE.
 func SubscribeSIGPIPE() {}

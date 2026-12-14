@@ -23,6 +23,9 @@ type signalTracker struct {
 	mu         sync.Mutex
 	notify     chan struct{}
 	generation uint64
+	// quiesce, when set, stops signal delivery and moves every accepted
+	// signal into the tracker. It must be idempotent.
+	quiesce func()
 }
 
 type completionKind uint8
@@ -166,6 +169,11 @@ func finishCompletionWithTracker(done completion, runShutdown func() error, diag
 
 	if tracker != nil {
 		// Cleanup is synchronous, so recheck after shutdown to catch a signal during the hook.
+		// Stop delivery before the last read: a signal moved from raw to the
+		// forwarder after a plain poll would otherwise never be seen (Q-12).
+		if tracker.quiesce != nil {
+			tracker.quiesce()
+		}
 		if sig := tracker.poll(); sig != nil {
 			done.signal = sig
 		}

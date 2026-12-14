@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -26,11 +27,10 @@ func TestSubprocessSignalsRunShutdownOnce(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal os.Signal
-		status int
 	}{
-		{name: "interrupt", signal: os.Interrupt, status: 130},
-		{name: "terminate", signal: syscall.SIGTERM, status: 143},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129},
+		{name: "interrupt", signal: os.Interrupt},
+		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "hangup", signal: syscall.SIGHUP},
 	}
 
 	for _, tt := range tests {
@@ -59,9 +59,7 @@ func TestSubprocessSignalsRunShutdownOnce(t *testing.T) {
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stderr = %q", got, tt.status, stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			contents, err := os.ReadFile(marker)
 			if err != nil {
 				t.Fatalf("ReadFile(marker) error = %v; stderr = %q", err, stderr.String())
@@ -77,11 +75,10 @@ func TestSubprocessSignalStatusWinsShutdownFailure(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal os.Signal
-		status int
 	}{
-		{name: "interrupt", signal: os.Interrupt, status: 130},
-		{name: "terminate", signal: syscall.SIGTERM, status: 143},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129},
+		{name: "interrupt", signal: os.Interrupt},
+		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "hangup", signal: syscall.SIGHUP},
 	}
 
 	for _, tt := range tests {
@@ -106,9 +103,7 @@ func TestSubprocessSignalStatusWinsShutdownFailure(t *testing.T) {
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stderr = %q", got, tt.status, stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			if !strings.Contains(stderr.String(), "pipewisp: on-shutdown hook failed:") {
 				t.Fatalf("stderr = %q, want shutdown failure diagnostic", stderr.String())
 			}
@@ -186,9 +181,7 @@ func TestSubprocessSIGHUPDuringActiveCopyPreservesWrittenBytes(t *testing.T) {
 	if _, err := io.Copy(&output, stdout); err != nil {
 		t.Fatalf("io.Copy(stdout) error = %v", err)
 	}
-	if status := processExitCode(t, cmd); status != 129 {
-		t.Fatalf("process exit code = %d, want 129; stdout bytes = %d; stderr = %q", status, output.Len(), stderr.String())
-	}
+	requireSignaledBy(t, cmd, syscall.SIGHUP, &stderr)
 	select {
 	case err := <-inputDone:
 		if err == nil {
@@ -235,9 +228,7 @@ func TestSubprocessSIGHUPPublishesShutdownContext(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatalf("Signal(SIGHUP) error = %v", err)
 	}
-	if status := processExitCode(t, cmd); status != 129 {
-		t.Fatalf("process exit code = %d, want 129; stderr = %q", status, stderr.String())
-	}
+	requireSignaledBy(t, cmd, syscall.SIGHUP, &stderr)
 	if got, want := readMarker(t, contextMarker), "shutdown:signal"; got != want {
 		t.Fatalf("shutdown context = %q, want %q", got, want)
 	}
@@ -304,9 +295,7 @@ func TestSubprocessSignalShutdownCountsForwardedBytes(t *testing.T) {
 			if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 				t.Fatal(err)
 			}
-			if status := processExitCode(t, cmd); status != 129 {
-				t.Fatalf("exit code = %d, want 129; stderr = %q", status, stderr.String())
-			}
+			requireSignaledBy(t, cmd, syscall.SIGHUP, &stderr)
 			context := readMarker(t, marker)
 			countText, ok := strings.CutPrefix(context, "shutdown:signal:")
 			count, err := strconv.Atoi(countText)
@@ -324,11 +313,10 @@ func TestSubprocessSignalDuringReadySkipsCopy(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal os.Signal
-		status int
 	}{
-		{name: "interrupt", signal: os.Interrupt, status: 130},
-		{name: "terminate", signal: syscall.SIGTERM, status: 143},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129},
+		{name: "interrupt", signal: os.Interrupt},
+		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "hangup", signal: syscall.SIGHUP},
 	}
 
 	for _, tt := range tests {
@@ -355,9 +343,7 @@ func TestSubprocessSignalDuringReadySkipsCopy(t *testing.T) {
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stderr = %q", got, tt.status, stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			if elapsed := time.Since(signaledAt); elapsed >= 2*time.Second {
 				t.Fatalf("signal cleanup took %s, want less than configured hook timeout", elapsed)
 			}
@@ -381,11 +367,10 @@ func TestSubprocessSignalDuringReadyFailureRunsShutdownOnce(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal os.Signal
-		status int
 	}{
-		{name: "interrupt", signal: os.Interrupt, status: 130},
-		{name: "terminate", signal: syscall.SIGTERM, status: 143},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129},
+		{name: "interrupt", signal: os.Interrupt},
+		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "hangup", signal: syscall.SIGHUP},
 	}
 
 	for _, tt := range tests {
@@ -409,9 +394,7 @@ func TestSubprocessSignalDuringReadyFailureRunsShutdownOnce(t *testing.T) {
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stderr = %q", got, tt.status, stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			if got, want := readMarker(t, shutdownMarker), "x"; got != want {
 				t.Fatalf("shutdown marker = %q, want exactly one invocation %q", got, want)
 			}
@@ -423,10 +406,9 @@ func TestSubprocessSignalDuringFirstDataHookWaitsBeforeShutdown(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		signal os.Signal
-		status int
 	}{
-		{name: "terminate", signal: syscall.SIGTERM, status: 143},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129},
+		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "hangup", signal: syscall.SIGHUP},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			binary := buildPipewispBinary(t)
@@ -458,9 +440,7 @@ func TestSubprocessSignalDuringFirstDataHookWaitsBeforeShutdown(t *testing.T) {
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stdout = %q; stderr = %q", got, tt.status, stdout.String(), stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			if _, err := os.Stat(done); !os.IsNotExist(err) {
 				t.Fatalf("first-data completion marker exists after signal: err = %v", err)
 			}
@@ -475,11 +455,10 @@ func TestSubprocessVerboseSignalWaitsForFirstDataDiagnosticsBeforeShutdownEvent(
 	for _, tt := range []struct {
 		name      string
 		signal    os.Signal
-		status    int
 		canonical string
 	}{
-		{name: "terminate", signal: syscall.SIGTERM, status: 143, canonical: "SIGTERM"},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129, canonical: "SIGHUP"},
+		{name: "terminate", signal: syscall.SIGTERM, canonical: "SIGTERM"},
+		{name: "hangup", signal: syscall.SIGHUP, canonical: "SIGHUP"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			binary := buildPipewispBinary(t)
@@ -508,9 +487,7 @@ func TestSubprocessVerboseSignalWaitsForFirstDataDiagnosticsBeforeShutdownEvent(
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stdout = %q; stderr = %q", got, tt.status, stdout.String(), stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			got := stderr.String()
 			hookOutput := strings.Index(got, "hook-output")
 			firstDataTerminal := strings.Index(got, "type=hook event=first-data state=interrupted signal="+tt.canonical)
@@ -530,11 +507,10 @@ func TestSubprocessSignalDuringShutdownAfterEOF(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal os.Signal
-		status int
 	}{
-		{name: "interrupt", signal: os.Interrupt, status: 130},
-		{name: "terminate", signal: syscall.SIGTERM, status: 143},
-		{name: "hangup", signal: syscall.SIGHUP, status: 129},
+		{name: "interrupt", signal: os.Interrupt},
+		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "hangup", signal: syscall.SIGHUP},
 	}
 
 	for _, tt := range tests {
@@ -558,9 +534,7 @@ func TestSubprocessSignalDuringShutdownAfterEOF(t *testing.T) {
 				t.Fatalf("Signal(%v) error = %v", tt.signal, err)
 			}
 
-			if got := processExitCode(t, cmd); got != tt.status {
-				t.Fatalf("process exit code = %d, want %d; stderr = %q", got, tt.status, stderr.String())
-			}
+			requireSignaledBy(t, cmd, tt.signal, &stderr)
 			if got, want := readMarker(t, started), "started"; got != want {
 				t.Fatalf("shutdown start marker = %q, want exactly one invocation %q", got, want)
 			}
@@ -716,23 +690,45 @@ func sourceFile(t *testing.T) string {
 
 func processExitCode(t *testing.T, cmd *exec.Cmd) int {
 	t.Helper()
+	return processWaitStatus(t, cmd).ExitStatus()
+}
+
+// processWaitStatus waits for cmd and returns its raw wait status, so a death
+// by signal is told apart from an exit code (ExitStatus is -1 when signaled).
+func processWaitStatus(t *testing.T, cmd *exec.Cmd) syscall.WaitStatus {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
-		if err == nil {
-			return 0
-		}
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitErr.ExitCode()
+		switch {
+		case err == nil:
+		case errors.As(err, &exitErr):
+		default:
+			t.Fatalf("Wait() error = %v", err)
 		}
-		t.Fatalf("Wait() error = %v", err)
-		return -1
+		return cmd.ProcessState.Sys().(syscall.WaitStatus)
 	case <-time.After(subprocessTimeout):
 		_ = cmd.Process.Kill()
 		<-done
 		t.Fatalf("process did not exit before timeout")
-		return -1
+		return 0
+	}
+}
+
+// requireSignaledBy checks that the parent observes a termination by sig, not
+// an exit(128+n), which is what a re-raise (SPEC §8.2, Q-2) changes.
+func requireSignaledBy(t *testing.T, cmd *exec.Cmd, sig os.Signal, stderr fmt.Stringer) {
+	t.Helper()
+	status := processWaitStatus(t, cmd)
+	if !status.Signaled() || status.Signal() != sig.(syscall.Signal) {
+		captured := ""
+		if stderr != nil {
+			// Read only after Wait, which finishes the copy into the buffer.
+			captured = stderr.String()
+		}
+		t.Fatalf("wait status = %v (signaled=%v signal=%v exit=%d), want terminated by %v; stderr = %q",
+			status, status.Signaled(), status.Signal(), status.ExitStatus(), sig, captured)
 	}
 }
