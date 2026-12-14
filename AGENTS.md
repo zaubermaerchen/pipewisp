@@ -4,6 +4,8 @@
 
 実装判断では [Design Principles](https://github.com/zaubermaerchen/pipewisp/wiki/Design-Principles) に従ってください。詳細な背景と判断理由は Wiki を正とします。
 
+公開仕様は [pipewisp の仕様](docs/SPEC.md) を正とします。README は英語の利用者向けの使い方と注意点を扱い、厳密な契約は `docs/SPEC.md` に従います。ツール群の[共通インターフェース仕様](https://github.com/zaubermaerchen/docs/blob/main/pipeline-tools/interface-spec.md)との対応も `docs/SPEC.md` に記載します。
+
 - stdout は元のストリームを byte-for-byte で渡すデータパス専用とし、hook 出力や診断を混ぜません。
 - hook は stream transformation ではなく lifecycle side effect として扱い、原則 synchronous に実行します。
 - 本体機能を増やす前に Unix pipe や複数の pipewisp による composition を優先し、core を汎用 event processor / workflow engine 化しません。
