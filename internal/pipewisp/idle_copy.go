@@ -36,6 +36,10 @@ func (stream *idleObservedStream) Read(data []byte) (int, error) {
 		return 0, errIdleStopped
 	}
 	n, err := stream.in.Read(data)
+	// Tag at the read, so the mark travels in the error chain. Observe may wrap
+	// the error it returns and must not be relied on to keep its identity, so a
+	// stdin EPIPE stays an input error after wrapping and is not a disconnect.
+	err = tagInputError(err)
 	stream.readErr = err
 	return n, err
 }

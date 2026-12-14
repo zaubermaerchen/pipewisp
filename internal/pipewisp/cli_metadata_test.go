@@ -83,8 +83,16 @@ func TestCLISeparateLeadingDashContract(t *testing.T) {
 				}
 				args = withCLIPrerequisites(option.Name, args)
 				t.Run(strings.Join(args, " "), func(t *testing.T) {
-					_, _, err := parseArgs(args)
+					_, help, err := parseArgs(args)
 					want := ""
+					if !equals && value == "-h" {
+						// An exact -h in a value position is --help, which takes
+						// precedence over everything (SPEC §3.5).
+						if err != nil || !help {
+							t.Fatalf("parseArgs(%q) = help=%v, err=%v, want help", args, help, err)
+						}
+						return
+					}
 					if !equals && (option.Type == "string" || option.Type == "command" || strings.HasPrefix(value, "--")) {
 						want = "missing value for " + option.Name
 					} else {
@@ -132,7 +140,15 @@ func TestCLIOptionConstraints(t *testing.T) {
 					pair := strings.TrimSuffix(option.Name, ".async")
 					want = pair + " and " + pair + ".async are mutually exclusive"
 				}
-				_, _, err := parseArgs(args)
+				_, help, err := parseArgs(args)
+				if option.Name == "--help" || conflict == "--help" {
+					// --help takes precedence over every other argument (SPEC §3.5).
+					// The --describe conflicts list still names it until #105.
+					if err != nil || !help {
+						t.Errorf("parseArgs(%q) = help=%v, err=%v, want help", args, help, err)
+					}
+					continue
+				}
 				if err == nil || err.Error() != want {
 					t.Errorf("parseArgs(%q) error = %v, want %q", args, err, want)
 				}

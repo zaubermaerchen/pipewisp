@@ -111,7 +111,7 @@ func classifyCompletion(done completion) completionKind {
 	if done.copyErr == nil {
 		return completionSuccess
 	}
-	if isBrokenPipe(done.copyErr) {
+	if isDownstreamDisconnect(done.copyErr) {
 		return completionBrokenPipe
 	}
 	return completionCopyError
@@ -136,7 +136,7 @@ func completionReason(done completion) string {
 		// an actual stream I/O failure.
 		return ""
 	}
-	if isBrokenPipe(done.copyErr) {
+	if isDownstreamDisconnect(done.copyErr) {
 		return "broken-pipe"
 	}
 	return "io-error"

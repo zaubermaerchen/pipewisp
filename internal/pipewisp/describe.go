@@ -121,6 +121,11 @@ func newDescription() description {
 }
 
 func printDescription(out io.Writer) error {
-	encoder := json.NewEncoder(out)
-	return encoder.Encode(newDescription())
+	// json.Encoder ignores the byte count of its write, so a short write would
+	// pass silently. Marshal first and check the write ourselves.
+	data, err := json.Marshal(newDescription())
+	if err != nil {
+		return err
+	}
+	return writeChunk(out, append(data, '\n'))
 }

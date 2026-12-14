@@ -24,6 +24,9 @@ func subscribePassthroughSignals() (*signalTracker, func()) {
 	}
 }
 
+// SubscribeSIGPIPE is a no-op: Windows has no SIGPIPE.
+func SubscribeSIGPIPE() {}
+
 func isBrokenPipe(err error) bool {
 	return errors.Is(err, syscall.ERROR_BROKEN_PIPE) ||
 		errors.Is(err, windowsErrorNoData) ||

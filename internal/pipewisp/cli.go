@@ -45,6 +45,14 @@ type options struct {
 // Keep parsing explicit: option-specific validation and error precedence are public
 // contracts, not a grammar generated from the help/description metadata.
 func parseArgs(args []string) (options, bool, error) {
+	// -h and --help win over every other argument, wherever they appear and
+	// whether or not the rest would parse. Only an exact match counts, so the
+	// equals forms (--help=x, --name=-h) stay ordinary arguments (SPEC §3.5).
+	for _, arg := range args {
+		if arg == "-h" || arg == "--help" {
+			return options{}, true, nil
+		}
+	}
 	var opts options
 
 	for i := 0; i < len(args); i++ {
@@ -108,11 +116,6 @@ func parseArgs(args []string) (options, bool, error) {
 				return options{}, false, err
 			}
 			opts.eventsFD, opts.eventsFDSet = value, true
-		case arg == "-h" || arg == "--help":
-			if len(args) != 1 {
-				return options{}, false, fmt.Errorf("%s cannot be combined with other arguments", arg)
-			}
-			return options{}, true, nil
 		case arg == "--on-ready":
 			if opts.onReadySet {
 				return options{}, false, fmt.Errorf("--on-ready specified more than once")
@@ -463,7 +466,7 @@ func isBidiControl(r rune) bool {
 	}
 }
 
-func printUsage(out io.Writer) {
+func printUsage(out io.Writer) error {
 	var usage strings.Builder
 	usage.WriteString("Usage: pipewisp")
 	for _, option := range cliOptions {
@@ -483,5 +486,5 @@ func printUsage(out io.Writer) {
 		}
 	}
 	usage.WriteString("       --events-fd requires a writable nonblocking pipe/FIFO/socket on Unix or writable PIPE_NOWAIT pipe on Windows\n")
-	_, _ = io.WriteString(out, usage.String())
+	return writeChunk(out, []byte(usage.String()))
 }

@@ -17,13 +17,21 @@ const signalExitCodeBase = 128
 func subscribePassthroughSignals() (*signalTracker, func()) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	sigpipe := make(chan os.Signal, 1)
-	// Notify keeps parent writes observable as EPIPE while allowing hook execs to reset SIGPIPE to default.
-	signal.Notify(sigpipe, syscall.SIGPIPE)
 	return &signalTracker{signals: signals}, func() {
 		signal.Stop(signals)
-		signal.Stop(sigpipe)
 	}
+}
+
+// SubscribeSIGPIPE must run first in main, before anything is written to
+// stdout or stderr. Go raises SIGPIPE for an EPIPE on fd 1 and fd 2 unless it
+// is subscribed, so a closed reader would otherwise kill the process before
+// help, version, or a pre-start diagnostic could finish (SPEC §8.1, interface
+// spec G3). Subscribing is what matters: Notify never blocks and drops signals
+// when the channel is full, so nothing needs to read it. signal.Ignore is not
+// used because SIG_IGN is inherited by exec'd hooks, while a Notify
+// subscription reverts to the default disposition after exec.
+func SubscribeSIGPIPE() {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 }
 
 func isBrokenPipe(err error) bool {

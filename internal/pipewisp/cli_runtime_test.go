@@ -12,8 +12,8 @@ func TestRunCLIReportsParseError(t *testing.T) {
 	var output bytes.Buffer
 	var diagnostics bytes.Buffer
 
-	if got := Run([]string{"--unknown"}, strings.NewReader("input"), &output, &diagnostics); got != 1 {
-		t.Fatalf("Run() exit code = %d, want 1", got)
+	if got := Run([]string{"--unknown"}, strings.NewReader("input"), &output, &diagnostics); got != 2 {
+		t.Fatalf("Run() exit code = %d, want 2", got)
 	}
 	if output.Len() != 0 {
 		t.Fatalf("Run() output = %q, want empty", output.String())

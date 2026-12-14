@@ -3,7 +3,6 @@ package pipewisp
 // This file resolves the reported build version and renders --version output.
 
 import (
-	"fmt"
 	"io"
 	"regexp"
 	"runtime/debug"
@@ -48,6 +47,6 @@ func currentVersion() string {
 	return resolveVersion(version, buildInfo, ok)
 }
 
-func printVersion(out io.Writer) {
-	_, _ = fmt.Fprintf(out, "pipewisp %s\n", currentVersion())
+func printVersion(out io.Writer) error {
+	return writeChunk(out, []byte("pipewisp "+currentVersion()+"\n"))
 }
