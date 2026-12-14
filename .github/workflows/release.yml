@@ -148,6 +148,8 @@ jobs:
             go build -trimpath -ldflags="-s -w -X github.com/zaubermaerchen/pipewisp/internal/pipewisp.version=${VERSION}" \
               -o "$staging/$package_name/$pipewisp_binary" ./cmd/pipewisp
           cp LICENSE README.md "$staging/$package_name/"
+          mkdir "$staging/$package_name/docs"
+          cp docs/SPEC.md "$staging/$package_name/docs/"
           test -s "$staging/$package_name/$pipewisp_binary"
 
           if [[ "$TARGET_OS" == linux && "$TARGET_ARCH" == amd64 ]]; then
@@ -176,6 +178,8 @@ jobs:
             printf '%s\n' "$package_name/$pipewisp_binary"
             printf '%s\n' "$package_name/LICENSE"
             printf '%s\n' "$package_name/README.md"
+            printf '%s\n' "$package_name/docs/"
+            printf '%s\n' "$package_name/docs/SPEC.md"
           } | sort > "$expected"
           if [[ "$TARGET_OS" == windows ]]; then
             unzip -Z1 "$archive_path" | sort > "$actual"
