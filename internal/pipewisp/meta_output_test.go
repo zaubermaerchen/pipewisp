@@ -44,15 +44,22 @@ func TestRunHelpTakesPrecedenceOverOtherArguments(t *testing.T) {
 
 func TestRunHelpIgnoresNonExactMatches(t *testing.T) {
 	// An equals form is not an exact match, so it stays an ordinary argument.
-	for _, args := range [][]string{{"--help=x"}, {"--name=-h"}, {"--name=--help"}} {
-		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{args: []string{"--help=x"}, want: 2},
+		{args: []string{"--name=-h"}, want: 0},
+		{args: []string{"--name=--help"}, want: 0},
+	} {
+		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {
 			var output, diagnostics bytes.Buffer
-			got := Run(args, strings.NewReader(""), &output, &diagnostics)
+			got := Run(tc.args, strings.NewReader(""), &output, &diagnostics)
 			if strings.HasPrefix(output.String(), "Usage:") {
-				t.Fatalf("Run(%q) printed usage", args)
+				t.Fatalf("Run(%q) printed usage", tc.args)
 			}
-			if args[0] == "--help=x" && got != 2 {
-				t.Fatalf("Run(%q) = %d, want 2", args, got)
+			if got != tc.want {
+				t.Fatalf("Run(%q) = %d, want %d (stderr %q)", tc.args, got, tc.want, diagnostics.String())
 			}
 		})
 	}

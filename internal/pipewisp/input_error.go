@@ -71,7 +71,7 @@ func writeChunk(out io.Writer, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if n < 0 || n != len(data) {
+	if n != len(data) {
 		return io.ErrShortWrite
 	}
 	return nil
