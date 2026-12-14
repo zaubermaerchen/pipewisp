@@ -41,6 +41,11 @@ var exitProcess = os.Exit
 // only the fallback if the process survives (SPEC §8.2, Q-2, Q-18). Windows
 // has no re-raise and exits with the status (SPEC §8.5).
 func Main(args []string, in io.Reader, out, diagnostics io.Writer) {
+	// Main ends the process, so the termination signals may stay caught until
+	// then (see keepTerminationSignals). The reset only matters when a test
+	// replaces exitProcess.
+	keepTerminationSignals = true
+	defer func() { keepTerminationSignals = false }()
 	finishProcess(runArgs(args, in, out, diagnostics))
 }
 

@@ -109,6 +109,12 @@ func (gate *diagnosticGate) Write(p []byte) (int, error) {
 // moment the last delivery could otherwise be lost.
 var forwardSignalsTestHook func(raw chan<- os.Signal)
 
+// keepTerminationSignals is set by Main, which ends the process after the
+// final decision. Stopping the forwarder then keeps the termination signals
+// caught instead of restoring their default action. It stays false for Run,
+// which returns to a caller that owns the process and its signal handling.
+var keepTerminationSignals bool
+
 // forwardDeliveryTestHook runs in the forwarder after a signal is recorded and
 // the gate released, and before the forwarded copy is sent. Tests set it to
 // delay that copy. It is set from _test.go files only.
@@ -129,6 +135,12 @@ var forwardDeliveryTestHook func()
 // a copy left in forwarded is only a wake-up and is drained and discarded, since
 // it was already recorded. So no signal accepted before Stop is lost. The
 // tracker runs it before its final decision (see finishCompletionWithTracker).
+//
+// When keepTerminationSignals is set, stop also parks sigs: they stay caught,
+// and are dropped, until the process exits. Without that, a second termination
+// signal arriving after the unsubscribe and before the first one is re-raised
+// would end the process by the second signal, although the first one decides
+// the status (SPEC §8.4). reraise resets only the signal it raises.
 func forwardSignals(gate *diagnosticGate, sigs ...os.Signal) (*signalTracker, func()) {
 	raw := make(chan os.Signal, 1)
 	forwarded := make(chan os.Signal, 1)
@@ -163,6 +175,12 @@ func forwardSignals(gate *diagnosticGate, sigs ...os.Signal) (*signalTracker, fu
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
+			if keepTerminationSignals {
+				// Subscribe before Stop, so there is no moment without a
+				// subscriber. Notify never blocks and drops signals when the
+				// channel is full, so nothing needs to read it.
+				signal.Notify(make(chan os.Signal, 1), sigs...)
+			}
 			signal.Stop(raw)
 			if forwardSignalsTestHook != nil {
 				forwardSignalsTestHook(raw)

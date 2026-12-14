@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"syscall"
 	"testing"
 )
 
@@ -28,6 +29,15 @@ const (
 	// descriptor 3 reaches EOF. It places the copy after a consumer has
 	// already observed the recorded signal.
 	testChildDelayedForward = "delayed-forward"
+	// testChildSecondSignalAfterStop runs Main and, right after the forwarder
+	// stops listening, delivers SIGTERM to the process. It places a second
+	// termination signal in the window between the unsubscribe and the
+	// re-raise of the first one.
+	testChildSecondSignalAfterStop = "second-signal-after-stop"
+	// testChildMarkerEnv names the file that the second-signal child creates
+	// just before it sends the signal, so the parent can tell that the
+	// injection point ran.
+	testChildMarkerEnv = "PIPEWISP_TEST_CHILD_MARKER"
 )
 
 func TestMain(m *testing.M) {
@@ -66,6 +76,15 @@ func TestMain(m *testing.M) {
 			_, _ = io.Copy(io.Discard, release)
 			_ = release.Close()
 			release = nil
+		}
+	case testChildSecondSignalAfterStop:
+		forwardSignalsTestHook = func(chan<- os.Signal) {
+			if err := os.WriteFile(os.Getenv(testChildMarkerEnv), nil, 0o600); err != nil {
+				panic(err)
+			}
+			if err := signalCurrentThread(syscall.SIGTERM); err != nil {
+				panic(err)
+			}
 		}
 	default:
 		os.Exit(m.Run())

@@ -569,3 +569,40 @@ func TestSubprocessSingleTerminationDoesNotInterruptShutdownHook(t *testing.T) {
 		t.Fatalf("stderr = %q, want --on-shutdown to end with state=exit", stderr.String())
 	}
 }
+
+// TestSubprocessSecondTerminationSignalAfterStopKeepsFirst is the §8.4
+// regression: once the forwarder stops listening, a different termination
+// signal must not take its default action before the first one is re-raised.
+// --on-ready hangs the process up, the shutdown hook completes, and SIGTERM is
+// then sent at the injection point right after the unsubscribe, where a plain
+// signal.Stop leaves SIGTERM unsubscribed. On Linux the signal is delivered
+// synchronously to the calling thread at that point. On other Unix systems it
+// is sent to the process, so delivery there is not synchronous and detecting a
+// regression is probabilistic; a correct implementation still passes
+// deterministically. The parent must observe SIGHUP.
+func TestSubprocessSecondTerminationSignalAfterStopKeepsFirst(t *testing.T) {
+	directory := t.TempDir()
+	shutdownMarker := filepath.Join(directory, "shutdown.marker")
+	injectionMarker := filepath.Join(directory, "injection.marker")
+	cmd := exec.Command(os.Args[0], "--on-ready", "kill -HUP $PPID; exec sleep 20",
+		"--on-shutdown", "echo shutdown > "+unixQuote(shutdownMarker))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.Env = append(os.Environ(), testChildModeEnv+"="+testChildSecondSignalAfterStop,
+		testChildMarkerEnv+"="+injectionMarker, "GORACE=atexit_sleep_ms=0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	requireSignaledBy(t, cmd, syscall.SIGHUP, &stderr)
+	if _, err := os.Stat(injectionMarker); err != nil {
+		t.Fatalf("injection marker: %v; the second signal was not sent at the injection point", err)
+	}
+	if got := readMarker(t, shutdownMarker); got != "shutdown\n" {
+		t.Fatalf("shutdown marker = %q, want the shutdown hook to run", got)
+	}
+}
