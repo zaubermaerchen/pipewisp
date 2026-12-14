@@ -398,6 +398,8 @@ pipewisp: [DRY RUN] on-ready: "prepare"
 4. `shutdown` を書く（`--verbose`、`--events-fd`。理由は `signal`）。
 5. `--on-shutdown` を実行する（指定されていれば）。
 
+終了処理（EOF、下流切断、入出力のエラーなどによる shutdown）がすでに始まっている場合は、この手順を最初からやり直さない。`shutdown` の発行と `--on-shutdown` の実行は、それぞれ最大1回とする。終了理由と最終的な終了の仕方は §8.4 に従う。
+
 その後の終了の仕方は、OS で異なる。
 
 | OS | 終了 |
@@ -455,7 +457,7 @@ pipewisp: [DRY RUN] on-ready: "prepare"
 
 - **【v0.8.0】** `stream_semantics.event_fd.description` は、v0.7.2 の「synchronous JSONL」という表現をやめ、`best-effort` のプロファイルを示す（共通仕様 O2.2）。
 - **【v0.8.0】** `--help` の優先（§3.5）に合わせて、`cli_schema` の `--help` は、他のすべてのオプションとの `conflicts` を載せず、代わりに `priority: "highest"` を載せる（khsier の `--describe` と同じ形）。`--version` と `--describe` は、`conflicts` のままとする。
-- `schema_version` は 1 のままとする。v0.8.0 で行う変更は、フィールドの追加（`capabilities`、`priority`）と説明文の変更だけで、既存のフィールドの削除、名前や型の変更、構造の変更を含まないので、互換性がある（共通仕様 C2。§12.2 Q-7）。
+- `schema_version` は 1 のままとする。`conflicts` は従来から省略可能なフィールドで、`--help` で省略するのは、オプションの制約が変わる（§3.5）ことに伴うものである。スキーマとしては引き続き `conflicts` を定義し、`--version` と `--describe` では使う。`priority` と `capabilities` は追加のフィールドで、既存のフィールドの削除、名前や型の変更、構造の変更はないので、互換性がある（共通仕様 C2。§12.2 Q-7、Q-17）。
 - `interface_version` は、共通仕様 v1 が確定するまで出力しない。
 - 互換性: 既存のフィールドの削除、型の変更、構造の変更は、`schema_version` を上げる。フィールド、オプションの追加は、同じ `schema_version` のまま行える。読み手は、知らないフィールドを無視し、オプションを名前で識別する。キーの順序、配列の順序、空白、説明文の文言は、契約に含まない。
 
