@@ -287,11 +287,6 @@ func TestParseRejectsInvalidArguments(t *testing.T) {
 			message: "unexpected positional argument input.txt",
 		},
 		{
-			name:    "help with another argument",
-			args:    []string{"--help", "--on-ready", "prepare"},
-			message: "--help cannot be combined",
-		},
-		{
 			name:    "version with another argument",
 			args:    []string{"--version", "--on-ready", "prepare"},
 			message: "--version cannot be combined",

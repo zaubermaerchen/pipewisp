@@ -112,8 +112,9 @@ pipewisp [--name NAME] [--events-fd FD] [--dry-run] [--verbose] [--on-ready COMM
 ```
 
 Each option may be given at most once, in the `--option VALUE` or
-`--option=VALUE` form. `--help`, `--version`, and `--describe` must be used by
-themselves. A name or command that begins with `-` must use the equals form.
+`--option=VALUE` form. `--version` and `--describe` must be used by themselves,
+and `-h` or `--help` anywhere in the arguments takes precedence over every other
+argument. A name or command that begins with `-` must use the equals form.
 Durations are Go durations such as `250ms` or `2s` and must be positive.
 
 ```sh
@@ -206,25 +207,31 @@ order may change. The record format is documented in
 
 | Cause | Status |
 | --- | ---: |
-| Normal EOF, or downstream broken pipe (EPIPE; also on Windows) | 0 |
-| Other copy or I/O error | 1 |
+| Normal EOF, or downstream broken pipe (EPIPE on a write to stdout; also on Windows) | 0 |
+| `--help`, `--version`, `--describe` succeeded, including a downstream broken pipe on their output | 0 |
+| A stdin read error (an EPIPE returned by a read is not a downstream disconnect), or another stdout write error | 1 |
+| A write error on `--help`, `--version`, or `--describe` output other than a broken pipe | 1 |
 | A strict hook failure (`--on-ready`, `--on-first-data`, a synchronous idle/resume hook, or `--on-shutdown`) | 1 |
-| Argument errors | 1 |
-| `--events-fd` that fails validation | 2 |
+| Argument errors and other pre-start validation errors, including `--events-fd` | 2 |
 | SIGINT / Ctrl+C | 130 |
 | SIGTERM (Unix) | 143 |
 | SIGHUP (Unix) | 129 |
+
+A pre-start error reads no stdin and writes nothing to stdout. `-h` or
+`--help` anywhere in the arguments, even where an option expects a value, prints
+the usage and exits 0 without validating the other arguments.
 
 `--on-shutdown` runs after EOF, I/O errors, downstream disconnect, and handled
 signals (not after a failed `--on-ready`); a signal status wins over a hook
 failure. See [docs/SPEC.md](docs/SPEC.md) (in Japanese) for the per-hook
 failure rules and exact precedence.
 
-On Unix, while processing a stream, pipewisp subscribes to SIGPIPE rather than
-ignoring it, so a closed downstream is reported as an EPIPE copy result instead
-of terminating the process before cleanup can run. Subscribing, unlike
-ignoring, lets hook processes get the default SIGPIPE behavior back. EPIPE only
-describes pipewisp's downstream; it cannot keep a consumer alive, reopen a
+On Unix, pipewisp subscribes to SIGPIPE first thing at startup, before it
+writes anything, rather than ignoring it. A closed downstream is therefore
+reported as an EPIPE write result instead of terminating the process before
+cleanup can run, and `--help`, `--version`, and startup diagnostics cannot be
+killed by SIGPIPE. Subscribing, unlike ignoring, lets hook processes get the
+default SIGPIPE behavior back. EPIPE only describes pipewisp's downstream; it cannot keep a consumer alive, reopen a
 closed pipe, or determine how an upstream producer reacts.
 
 ## Operational limits

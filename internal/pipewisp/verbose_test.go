@@ -166,9 +166,14 @@ func TestParseVerbose(t *testing.T) {
 			t.Errorf("parseArgs(%v) succeeded, want error", args)
 		}
 	}
-	for _, args := range [][]string{{"--help", "--verbose"}, {"--verbose", "--help"}, {"--version", "--verbose"}, {"--verbose", "--version"}} {
+	for _, args := range [][]string{{"--version", "--verbose"}, {"--verbose", "--version"}} {
 		if _, _, err := parseArgs(args); err == nil {
 			t.Errorf("parseArgs(%v) succeeded, want combination error", args)
+		}
+	}
+	for _, args := range [][]string{{"--help", "--verbose"}, {"--verbose", "--help"}} {
+		if _, help, err := parseArgs(args); err != nil || !help {
+			t.Errorf("parseArgs(%v) = help=%v, err=%v, want help", args, help, err)
 		}
 	}
 }

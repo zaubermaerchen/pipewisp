@@ -8,28 +8,38 @@ import (
 	"io"
 )
 
+// exitUsage is the status for pre-start validation errors (SPEC §3.6, §10).
+const exitUsage = 2
+
+// metaOutputStatus maps the write result of --help, --version or --describe to
+// an exit status. A downstream disconnect is a normal end, judged the same way
+// as for the stream, and writes no diagnostic; any other write error is
+// reported and exits 1 (SPEC §10).
+func metaOutputStatus(diagnostics io.Writer, err error) int {
+	if err == nil || isDownstreamDisconnect(err) {
+		return 0
+	}
+	reportDiagnostic(diagnostics, err)
+	return 1
+}
+
 // Run executes pipewisp with the supplied command-line arguments and streams.
-// It returns the process exit status without calling os.Exit.
+// It returns the process exit status without calling os.Exit. The process
+// entry point must call SubscribeSIGPIPE before Run.
 func Run(args []string, in io.Reader, out, diagnostics io.Writer) int {
 	opts, help, err := parseArgs(args)
 	if err != nil {
 		reportDiagnostic(diagnostics, err)
-		return 1
+		return exitUsage
 	}
 	if help {
-		printUsage(out)
-		return 0
+		return metaOutputStatus(diagnostics, printUsage(out))
 	}
 	if opts.showDescription {
-		if err := printDescription(out); err != nil {
-			reportDiagnostic(diagnostics, err)
-			return 1
-		}
-		return 0
+		return metaOutputStatus(diagnostics, printDescription(out))
 	}
 	if opts.showVersion {
-		printVersion(out)
-		return 0
+		return metaOutputStatus(diagnostics, printVersion(out))
 	}
 	return runWithOptions(opts, in, out, diagnostics)
 }
@@ -52,11 +62,11 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 	if opts.eventsFDSet {
 		if err := validateEventDescriptor(opts.eventsFD); err != nil {
 			reportDiagnostic(diagnostics, fmt.Errorf("invalid --events-fd %d: %w", opts.eventsFD, err))
-			return 2
+			return exitUsage
 		}
 		state.events = newEventEmitter(opts.eventsFD, asyncHooks.diagnostics)
 		if state.events == nil {
-			return 2
+			return exitUsage
 		}
 		defer state.events.close()
 	}
@@ -121,8 +131,11 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 			input = firstData
 		}
 		go func() {
-			_, err := io.Copy(countedOut, input)
-			copyDone <- err
+			// Track write errors on the side instead of wrapping the source, so
+			// an unobserved copy keeps the source's own WriterTo fast path.
+			sink := &outputWriter{Writer: countedOut}
+			_, err := io.Copy(sink, input)
+			copyDone <- sink.copyError(err)
 		}()
 		done = tracker.waitForCopy(copyDone)
 	}

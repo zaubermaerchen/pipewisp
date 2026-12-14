@@ -81,8 +81,6 @@ func TestParseArgsRejectsInvalidNames(t *testing.T) {
 
 func TestParseArgsRejectsNameWithStandaloneOptions(t *testing.T) {
 	for _, args := range [][]string{
-		{"--name", "relay", "--help"},
-		{"--help", "--name", "relay"},
 		{"--name=relay", "--version"},
 		{"--version", "--name=relay"},
 	} {
@@ -94,8 +92,8 @@ func TestParseArgsRejectsNameWithStandaloneOptions(t *testing.T) {
 
 func TestRunCLINameParseErrorsUseDefaultPrefix(t *testing.T) {
 	var output, diagnostics bytes.Buffer
-	if got := Run([]string{"--name", "relay", "--unknown"}, strings.NewReader("input"), &output, &diagnostics); got != 1 {
-		t.Fatalf("Run() status = %d, want 1", got)
+	if got := Run([]string{"--name", "relay", "--unknown"}, strings.NewReader("input"), &output, &diagnostics); got != 2 {
+		t.Fatalf("Run() status = %d, want 2", got)
 	}
 	if got, want := diagnostics.String(), "pipewisp: unknown option --unknown\n"; got != want {
 		t.Fatalf("diagnostics = %q, want %q", got, want)
