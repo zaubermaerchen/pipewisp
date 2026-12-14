@@ -122,8 +122,22 @@ func runWithOptionsSignal(opts options, in io.Reader, out io.Writer, diagnostics
 	if opts.onReadySet {
 		if err := hooks.run("on-ready", opts.onReady, readyContext); err != nil {
 			if sig := tracker.poll(); sig != nil {
+				// A signal is already recorded, typically the one that
+				// cancelled the hook. Cleanup proceeds as for any signal,
+				// with delivery still active so that a second signal can
+				// stop --on-shutdown.
 				done = completion{signal: sig}
 			} else {
+				// The hook failed on its own, which excludes shutdown (SPEC
+				// §6.7). Stop delivery before the last read, as the final
+				// decision of finishCompletionWithTracker does, so a signal
+				// still in flight decides only the exit.
+				if tracker.quiesce != nil {
+					tracker.quiesce()
+				}
+				if sig := tracker.poll(); sig != nil {
+					return signalExitCode(sig), sig
+				}
 				return 1, nil
 			}
 		}

@@ -53,7 +53,17 @@ type gatedWriteResult struct {
 	err error
 }
 
+// diagnosticWriteTestHook runs in Write before it waits for the underlying
+// writer, with the gate and the bytes being written. Process tests use it to
+// learn that a stderr write was issued, so they can signal a process whose
+// write is stalled without sleeping, and to hold the write until the gate has
+// seen the signal. It is set from _test.go files only.
+var diagnosticWriteTestHook func(gate *diagnosticGate, p []byte)
+
 func (gate *diagnosticGate) Write(p []byte) (int, error) {
+	if hook := diagnosticWriteTestHook; hook != nil {
+		hook(gate, p)
+	}
 	var graceC <-chan time.Time
 	var terminatedC <-chan struct{}
 	select {
@@ -99,30 +109,48 @@ func (gate *diagnosticGate) Write(p []byte) (int, error) {
 // moment the last delivery could otherwise be lost.
 var forwardSignalsTestHook func(raw chan<- os.Signal)
 
+// forwardDeliveryTestHook runs in the forwarder after a signal is recorded and
+// the gate released, and before the forwarded copy is sent. Tests set it to
+// delay that copy. It is set from _test.go files only.
+var forwardDeliveryTestHook func()
+
 // forwardSignals subscribes to sigs and delivers them to a tracker. The
-// forwarding goroutine only receives and forwards, so the gate learns about a
-// termination signal even while the goroutine that consumes the tracker is
-// blocked in a write. Only the first signal matters for the final status, so a
-// signal that finds the tracker's channel full is dropped.
+// forwarding goroutine is the only one that records a delivered signal, so the
+// gate learns about a termination signal even while the goroutine that
+// consumes the tracker is blocked in a write. The copy it then sends on the
+// tracker's channel is a wake-up for consumers; they do not record it again
+// (signalTracker.receive). Only the first signal matters for the final status,
+// so a copy that finds the channel full is dropped; it was already recorded.
 //
 // The returned stop function is idempotent. It unsubscribes first, because
 // signal.Stop waits for in-flight deliveries and afterwards a termination
 // signal takes Go's default action instead of being parked in raw. It then
-// joins the forwarder and moves whatever is left in raw and forwarded into the
-// tracker, so no signal accepted before Stop is lost. The tracker runs it
-// before its final decision (see finishCompletionWithTracker).
+// joins the forwarder. A signal still in raw is recorded in the tracker, while
+// a copy left in forwarded is only a wake-up and is drained and discarded, since
+// it was already recorded. So no signal accepted before Stop is lost. The
+// tracker runs it before its final decision (see finishCompletionWithTracker).
 func forwardSignals(gate *diagnosticGate, sigs ...os.Signal) (*signalTracker, func()) {
 	raw := make(chan os.Signal, 1)
 	forwarded := make(chan os.Signal, 1)
 	stopped := make(chan struct{})
 	finished := make(chan struct{})
+	tracker := &signalTracker{signals: forwarded, forwarded: true}
 	signal.Notify(raw, sigs...)
 	go func() {
 		defer close(finished)
 		for {
 			select {
 			case sig := <-raw:
+				// Record before releasing the gate. The write the gate
+				// releases belongs to the consumer, which goes on to start
+				// hooks; it must find the signal already recorded, not still
+				// in flight (see hookRunner.run). Each signal is recorded
+				// here exactly once, however late the copy below is sent.
+				tracker.remember(sig)
 				gate.terminate()
+				if forwardDeliveryTestHook != nil {
+					forwardDeliveryTestHook()
+				}
 				select {
 				case forwarded <- sig:
 				default:
@@ -132,7 +160,6 @@ func forwardSignals(gate *diagnosticGate, sigs ...os.Signal) (*signalTracker, fu
 			}
 		}
 	}()
-	tracker := &signalTracker{signals: forwarded}
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -147,8 +174,8 @@ func forwardSignals(gate *diagnosticGate, sigs ...os.Signal) (*signalTracker, fu
 			tracker.poll()
 			select {
 			case sig := <-raw:
-				gate.terminate()
 				tracker.remember(sig)
+				gate.terminate()
 			default:
 			}
 		})

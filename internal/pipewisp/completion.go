@@ -23,6 +23,11 @@ type signalTracker struct {
 	mu         sync.Mutex
 	notify     chan struct{}
 	generation uint64
+	// forwarded marks a tracker whose signals channel is fed by
+	// forwardSignals. That goroutine records every delivered signal itself,
+	// before it sends the copy, so a consumer treats the copy as a wake-up
+	// only; remembering it again would count one signal twice.
+	forwarded bool
 	// quiesce, when set, stops signal delivery and moves every accepted
 	// signal into the tracker. It must be idempotent.
 	quiesce func()
@@ -45,11 +50,22 @@ func (tracker *signalTracker) poll() os.Signal {
 	for {
 		select {
 		case sig := <-tracker.signals:
-			// Keep the first signal because later signals cannot change the shell-visible status.
-			tracker.remember(sig)
+			// receive records the value here only if this tracker is not forwarded; a forwarded tracker's
+			// forwarder is the sole recorder, so the value is only a wake-up. remember keeps the first
+			// recorded signal, which alone decides the shell-visible status.
+			tracker.receive(sig)
 		default:
 			return tracker.firstSignal()
 		}
+	}
+}
+
+// receive handles a value taken from the signals channel. On a forwarded
+// tracker the value was recorded before it was sent, so it is not recorded
+// again.
+func (tracker *signalTracker) receive(sig os.Signal) {
+	if !tracker.forwarded {
+		tracker.remember(sig)
 	}
 }
 
@@ -98,7 +114,7 @@ func (tracker *signalTracker) waitForCopy(copyDone <-chan error) completion {
 	}
 	select {
 	case sig := <-tracker.signals:
-		tracker.remember(sig)
+		tracker.receive(sig)
 		return completion{signal: tracker.firstSignal()}
 	case err := <-copyDone:
 		// A signal delivered with copy completion must win even when both are ready.

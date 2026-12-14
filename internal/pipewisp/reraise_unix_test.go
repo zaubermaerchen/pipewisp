@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -315,5 +316,256 @@ func TestFinishProcessWithoutSignalExitsWithoutRaising(t *testing.T) {
 	}
 	if len(*exits) != 1 || (*exits)[0] != 1 {
 		t.Fatalf("exit statuses = %v, want [1]", *exits)
+	}
+}
+
+// TestSubprocessTerminationDuringBlockedReadyRecordSkipsReadyHook is the
+// regression for a termination that arrives while the first verbose record is
+// blocked on stderr. The signal releases the write, and the process must
+// observe it before starting --on-ready, so a hook that never exits cannot
+// hold up cleanup. --on-shutdown still runs.
+func TestSubprocessTerminationDuringBlockedReadyRecordSkipsReadyHook(t *testing.T) {
+	directory := t.TempDir()
+	readyMarker := filepath.Join(directory, "ready.marker")
+	shutdownMarker := filepath.Join(directory, "shutdown.marker")
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderrReader.Close()
+	defer stderrWriter.Close()
+	// Full before the start and never drained, so the first record blocks.
+	stallPipe(t, stderrWriter)
+	notifyReader, notifyWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer notifyReader.Close()
+	defer notifyWriter.Close()
+
+	cmd := exec.Command(os.Args[0], "--verbose",
+		"--on-ready", "echo ready > "+unixQuote(readyMarker)+"; exec sleep 20",
+		"--on-shutdown", "echo shutdown > "+unixQuote(shutdownMarker))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	cmd.Stderr = stderrWriter
+	cmd.ExtraFiles = []*os.File{notifyWriter}
+	cmd.Env = append(os.Environ(), testChildModeEnv+"="+testChildStalledReady, "GORACE=atexit_sleep_ms=0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = notifyWriter.Close()
+
+	// The pipe is full, so the write the child reports cannot complete.
+	issued := make(chan struct{})
+	go func() {
+		_, _ = notifyReader.Read(make([]byte, 1))
+		close(issued)
+	}()
+	select {
+	case <-issued:
+	case <-time.After(cleanupWithin):
+		_ = cmd.Process.Kill()
+		t.Fatal("the child did not issue its first stderr write")
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+
+	waited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // the status is read from ProcessState below
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(cleanupWithin):
+		_ = cmd.Process.Kill()
+		<-waited
+		t.Fatal("one SIGTERM did not end the process: the ready hook ran and held up cleanup")
+	}
+	if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
+		t.Fatalf("process state = %v, want terminated by SIGTERM", cmd.ProcessState)
+	}
+	if _, err := os.Stat(readyMarker); err == nil {
+		t.Fatal("--on-ready ran although termination had already arrived")
+	}
+	if got := readMarker(t, shutdownMarker); got != "shutdown\n" {
+		t.Fatalf("shutdown marker = %q, want the shutdown hook to run", got)
+	}
+}
+
+// TestSubprocessTerminationDuringReadyStartRecordCancelsReadyHook is the
+// regression for a termination that arrives while the hook-start record is
+// being written. The observation point for the hook must precede that write,
+// so a signal accepted during it cancels the hook instead of being absorbed
+// into the baseline of a hook that then runs uncancelled.
+func TestSubprocessTerminationDuringReadyStartRecordCancelsReadyHook(t *testing.T) {
+	directory := t.TempDir()
+	readyMarker := filepath.Join(directory, "ready.marker")
+	notifyReader, notifyWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer notifyReader.Close()
+	defer notifyWriter.Close()
+
+	cmd := exec.Command(os.Args[0], "--verbose",
+		"--on-ready", "echo ready > "+unixQuote(readyMarker)+"; exec sleep 20")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.ExtraFiles = []*os.File{notifyWriter}
+	cmd.Env = append(os.Environ(), testChildModeEnv+"="+testChildStalledHookStart, "GORACE=atexit_sleep_ms=0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = notifyWriter.Close()
+
+	issued := make(chan struct{})
+	go func() {
+		_, _ = notifyReader.Read(make([]byte, 1))
+		close(issued)
+	}()
+	select {
+	case <-issued:
+	case <-time.After(cleanupWithin):
+		_ = cmd.Process.Kill()
+		t.Fatal("the child did not issue the hook-start record")
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+
+	waited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait() // the status is read from ProcessState below
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(cleanupWithin):
+		_ = cmd.Process.Kill()
+		<-waited
+		t.Fatal("one SIGTERM did not end the process: the ready hook ran uncancelled")
+	}
+	if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
+		t.Fatalf("process state = %v, want terminated by SIGTERM", cmd.ProcessState)
+	}
+	// The start record must be paired with an interrupted record; a hook that
+	// is skipped instead would leave neither.
+	start := strings.Index(stderr.String(), "type=hook event=ready state=start")
+	interrupted := strings.Index(stderr.String(), "type=hook event=ready state=interrupted signal=SIGTERM")
+	if start < 0 || interrupted < start {
+		t.Fatalf("stderr = %q, want ready state=start followed by state=interrupted", stderr.String())
+	}
+}
+
+// TestSubprocessSecondTerminationStopsShutdownHookAfterCancelledReady covers
+// the path where the signal cancelled --on-ready: --on-shutdown then runs with
+// signal subscriptions still active, so a second signal stops that hook
+// instead of leaving it behind.
+func TestSubprocessSecondTerminationStopsShutdownHookAfterCancelledReady(t *testing.T) {
+	binary := buildPipewispBinary(t)
+	directory := t.TempDir()
+	ready := filepath.Join(directory, "ready.marker")
+	pidFile := filepath.Join(directory, "shutdown.pid")
+	pidTemp := pidFile + ".tmp"
+	cmd := exec.Command(binary,
+		"--on-ready", "echo ready > "+unixQuote(ready)+"; exec sleep 30",
+		"--on-shutdown", "echo $$ > "+unixQuote(pidTemp)+" && mv "+unixQuote(pidTemp)+" "+unixQuote(pidFile)+"; exec sleep 30")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForMarkerWithin(t, cmd, ready, cleanupWithin)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitForMarkerWithin(t, cmd, pidFile, cleanupWithin)
+	hookPID, err := strconv.Atoi(strings.TrimSpace(readMarker(t, pidFile)))
+	if err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatalf("shutdown hook pid: %v", err)
+	}
+	defer func() { _ = syscall.Kill(hookPID, syscall.SIGKILL) }()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+
+	// A kill after the deadline turns a hang into a status failure below.
+	killer := time.AfterFunc(cleanupWithin, func() { _ = cmd.Process.Kill() })
+	defer killer.Stop()
+	requireSignaledBy(t, cmd, syscall.SIGTERM, &stderr)
+	// pipewisp reaped the hook before it exited, so the pid must be gone.
+	if err := syscall.Kill(hookPID, 0); err != syscall.ESRCH {
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the shutdown hook outlived pipewisp", hookPID, err)
+	}
+}
+
+// TestSubprocessSingleTerminationDoesNotInterruptShutdownHook is the
+// regression for one signal being counted twice. The forwarder records the
+// signal first and sends its forwarded copy later; the copy that reaches a
+// running --on-shutdown must not be taken for a second signal. A later,
+// distinct signal still stops the hook (Q-12).
+func TestSubprocessSingleTerminationDoesNotInterruptShutdownHook(t *testing.T) {
+	directory := t.TempDir()
+	ready := filepath.Join(directory, "ready.marker")
+	started := filepath.Join(directory, "started.marker")
+	done := filepath.Join(directory, "done.marker")
+	releaseReader, releaseWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReader.Close()
+	defer releaseWriter.Close()
+
+	cmd := exec.Command(os.Args[0], "--verbose",
+		"--on-ready", "echo ready > "+unixQuote(ready)+"; exec sleep 30",
+		"--on-shutdown", "echo started > "+unixQuote(started)+"; sleep 1; echo done > "+unixQuote(done))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.ExtraFiles = []*os.File{releaseReader}
+	cmd.Env = append(os.Environ(), testChildModeEnv+"="+testChildDelayedForward, "GORACE=atexit_sleep_ms=0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = releaseReader.Close()
+	waitForMarkerWithin(t, cmd, ready, cleanupWithin)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	// The forwarder has recorded the signal and is held before the send.
+	// --on-shutdown starts from a baseline that already includes it.
+	waitForMarkerWithin(t, cmd, started, cleanupWithin)
+	_ = releaseWriter.Close()
+
+	killer := time.AfterFunc(cleanupWithin, func() { _ = cmd.Process.Kill() })
+	defer killer.Stop()
+	requireSignaledBy(t, cmd, syscall.SIGTERM, &stderr)
+	if _, err := os.Stat(done); err != nil {
+		t.Fatalf("done marker: %v; the forwarded copy interrupted --on-shutdown; stderr = %q", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "type=hook event=shutdown state=exit exit_code=0") {
+		t.Fatalf("stderr = %q, want --on-shutdown to end with state=exit", stderr.String())
 	}
 }

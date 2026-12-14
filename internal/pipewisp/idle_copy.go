@@ -207,7 +207,7 @@ func runIdleCopy(opts options, in io.Reader, out io.Writer, hooks *hookRunner, s
 			if sig == nil {
 				continue
 			}
-			tracker.remember(sig)
+			tracker.receive(sig)
 			runner.abortForSignal(tracker.firstSignal())
 			return runner.done
 		case event := <-events:
@@ -266,6 +266,10 @@ func (runner *idleCopyRunner) handleEvent(event khsier.Event) bool {
 			}
 		}
 		if runner.opts.onResumeAsyncSet {
+			if sig := runner.pollSignal(); sig != nil {
+				runner.abortForSignal(sig)
+				return false
+			}
 			resumeContext = hookContextForInvocation(runner.state, "resume", resumeContext, runner.opts.verbose)
 			runner.asyncHooks.start("on-resume", runner.opts.onResumeAsync, resumeContext, runner.opts.hookTimeout)
 		} else if runner.opts.onResumeSet {
@@ -323,6 +327,10 @@ func (runner *idleCopyRunner) handleIdle() bool {
 		}
 	}
 	if runner.opts.onIdleAsyncSet {
+		if sig := runner.pollSignal(); sig != nil {
+			runner.abortForSignal(sig)
+			return false
+		}
 		idleContext = hookContextForInvocation(runner.state, "idle", idleContext, runner.opts.verbose)
 		runner.asyncHooks.start("on-idle", runner.opts.onIdleAsync, idleContext, runner.opts.hookTimeout)
 	} else if runner.opts.onIdleSet {
