@@ -185,7 +185,14 @@ func TestWriteDiagnosticIgnoresWriteError(t *testing.T) {
 // replaces a package variable, so callers must not run in parallel.
 func failEventDescriptorDuplication(t *testing.T) string {
 	t.Helper()
-	_, write := newObservationPipe(t)
+	// Keep both ends referenced until the test ends: newObservationPipe does not
+	// register cleanup, and an unreferenced writer could be finalized (closed)
+	// before Run validates its descriptor number.
+	read, write := newObservationPipe(t)
+	t.Cleanup(func() {
+		_ = read.Close()
+		_ = write.Close()
+	})
 	fd := int(testEventFD(t, write))
 	original := duplicateEventFileHook
 	duplicateEventFileHook = func(int) (*os.File, error) { return nil, errors.New("duplicate failed") }
