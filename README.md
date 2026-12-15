@@ -56,7 +56,7 @@ go install ./cmd/pipewisp
 go build -o pipewisp ./cmd/pipewisp
 ```
 
-The module can also be installed directly once published:
+The module can also be installed directly:
 
 ```sh
 go install github.com/zaubermaerchen/pipewisp/cmd/pipewisp@latest
@@ -80,7 +80,7 @@ release provides these seven archives: `linux_amd64`, `linux_arm64`,
 Download the archive for your platform and verify it with the accompanying
 checksums file before extracting it. For example, on Linux:
 
-Replace `vX.Y.Z` with the release tag you downloaded (for example, `v0.4.0`).
+Replace `vX.Y.Z` with the release tag you downloaded (for example, `v0.8.0`).
 
 ```sh
 version=vX.Y.Z
@@ -113,8 +113,8 @@ pipewisp [--name NAME] [--events-fd FD] [--dry-run] [--verbose] [--on-ready COMM
 
 Each option may be given at most once, in the `--option VALUE` or
 `--option=VALUE` form. `--version` and `--describe` must be used by themselves,
-and `-h` or `--help` anywhere in the arguments takes precedence over every other
-argument. A name or command that begins with `-` must use the equals form.
+and `-h` or `--help` anywhere in the arguments (as an exact argument; `--help=x`
+is not) takes precedence over every other argument. A name or command that begins with `-` must use the equals form.
 Durations are Go durations such as `250ms` or `2s` and must be positive.
 
 ```sh
@@ -157,7 +157,7 @@ of the same names:
 | `PIPEWISP_EVENT` | `ready`, `first-data`, `idle`, `resume`, or `shutdown` |
 | `PIPEWISP_BYTES` | Cumulative bytes successfully written to passthrough stdout, including partial writes. |
 | `PIPEWISP_DURATION_MILLISECONDS` | Elapsed whole milliseconds since the lifecycle started. The `ready` hook always receives `0`. |
-| `PIPEWISP_REASON` | Set only for `shutdown`: `eof`, `signal`, `broken-pipe`, or `io-error`. Omitted otherwise. |
+| `PIPEWISP_REASON` | Set only for `shutdown`: `eof`, `signal`, `broken-pipe`, or `io-error`. Omitted for other events and when shutdown follows a failed `--on-first-data`. |
 
 ### Event stream
 
@@ -226,7 +226,8 @@ number (130, 143, or 129), the same value as before. Only if the process is
 still alive after the re-raise does it exit with that 128+n status. Windows has
 no equivalent, so Ctrl+C exits with 130. SIGINT or SIGHUP that was already
 ignored when pipewisp started (for example under `nohup`) stays ignored and
-does not trigger cleanup.
+does not trigger cleanup. Once a termination signal is accepted, no further
+ordinary hooks (including `.async`) start; only `--on-shutdown` runs.
 
 A pre-start error reads no stdin and writes nothing to stdout. Its diagnostic
 is one write to stderr that pipewisp waits for at most 200 ms, so a closed or
@@ -235,7 +236,8 @@ stalled stderr still gives status `2` (the diagnostic may be lost). `-h` or
 the usage and exits 0 without validating the other arguments.
 
 `--on-shutdown` runs after EOF, I/O errors, downstream disconnect, and handled
-signals (not after a failed `--on-ready`); a signal status wins over a hook
+signals (not after `--on-ready` fails on its own without `--ignore-hook-errors`;
+if a termination signal cancels `--on-ready`, `--on-shutdown` still runs); a signal status wins over a hook
 failure. A termination signal that arrives after shutdown has already begun
 (for example while `--on-shutdown` runs after EOF) does not restart cleanup:
 `shutdown` and `--on-shutdown` happen at most once and `PIPEWISP_REASON` keeps
