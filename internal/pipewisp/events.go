@@ -34,13 +34,20 @@ type eventEmitter struct {
 	closed      bool
 }
 
-func newEventEmitter(fd int, diagnostics io.Writer) *eventEmitter {
-	file, err := duplicateEventFile(fd)
+// duplicateEventFileHook is replaceable by tests, which cannot make a valid
+// descriptor fail to duplicate without it. It is not part of the public API.
+var duplicateEventFileHook = duplicateEventFile
+
+// openEventEmitter duplicates the event descriptor. A failure is a pre-start
+// error (SPEC §3.6, §7.2), so the caller reports it as one and the message
+// names the option, not the runtime "events disabled" warning; diagnostics
+// only receives that later warning.
+func openEventEmitter(fd int, diagnostics io.Writer) (*eventEmitter, error) {
+	file, err := duplicateEventFileHook(fd)
 	if err != nil {
-		reportDiagnostic(diagnostics, fmt.Errorf("events disabled: set up file descriptor %d: %w", fd, err))
-		return nil
+		return nil, fmt.Errorf("set up --events-fd %d: %w", fd, err)
 	}
-	return &eventEmitter{file: file, diagnostics: diagnostics}
+	return &eventEmitter{file: file, diagnostics: diagnostics}, nil
 }
 
 func (emitter *eventEmitter) emit(event string) {

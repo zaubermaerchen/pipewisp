@@ -13,7 +13,7 @@ type cliOption struct {
 
 var cliOptions = []cliOption{
 	{cliOptionDescription: cliOptionDescription{Name: "--describe", Type: "boolean"}, help: true, exclusive: true},
-	{cliOptionDescription: cliOptionDescription{Name: "--help", Type: "boolean", Aliases: []string{"-h"}}, exclusive: true},
+	{cliOptionDescription: cliOptionDescription{Name: "--help", Type: "boolean", Aliases: []string{"-h"}, Priority: "highest"}, exclusive: true},
 	{cliOptionDescription: cliOptionDescription{Name: "--version", Type: "boolean"}, help: true, exclusive: true},
 	{cliOptionDescription: cliOptionDescription{Name: "--name", Type: "string"}, metavar: "NAME", help: true},
 	{cliOptionDescription: cliOptionDescription{Name: "--events-fd", Type: "fd"}, metavar: "FD", help: true},
@@ -46,7 +46,9 @@ func describeCLIOptions() []cliOptionDescription {
 	options := make([]cliOptionDescription, 0, len(cliOptions))
 	for _, definition := range cliOptions {
 		option := definition.cliOptionDescription
-		if definition.exclusive {
+		// --help outranks every other argument, so it states a priority instead
+		// of conflicts (SPEC §3.5, §9).
+		if definition.exclusive && option.Priority == "" {
 			option.Conflicts = make([]string, 0, len(cliOptions)-1)
 			for _, other := range cliOptions {
 				if other.Name != option.Name {

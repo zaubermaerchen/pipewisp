@@ -70,6 +70,7 @@ func TestRunCLIDescribe(t *testing.T) {
 		"stream_semantics",
 		"state_machine",
 		"side_effects",
+		"capabilities",
 	}
 	if len(description) != len(wantFields) {
 		t.Fatalf("--describe top-level fields = %d, want %d: %#v", len(description), len(wantFields), description)
@@ -486,4 +487,70 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// SPEC §9 and §3.5: --help wins over every other argument, so its schema entry
+// carries priority "highest" and no conflicts; --version and --describe stay
+// standalone and keep theirs. schema_version stays 1 (Q-17).
+func TestDescribeHelpPriorityAndConflicts(t *testing.T) {
+	var output bytes.Buffer
+	if got := Run([]string{"--describe"}, panicReader{}, &output, io.Discard); got != 0 {
+		t.Fatalf("Run() exit code = %d, want 0", got)
+	}
+	var document struct {
+		SchemaVersion int `json:"schema_version"`
+		CLISchema     struct {
+			Options []map[string]json.RawMessage `json:"options"`
+		} `json:"cli_schema"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.SchemaVersion != 1 {
+		t.Fatalf("schema_version = %d, want 1", document.SchemaVersion)
+	}
+	var checked int
+	for _, option := range document.CLISchema.Options {
+		name, err := rawString(option, "name")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, hasConflicts := option["conflicts"]
+		priority, hasPriority := option["priority"]
+		switch name {
+		case "--help":
+			checked++
+			if hasConflicts {
+				t.Errorf("--help conflicts = %s, want the field omitted", option["conflicts"])
+			}
+			if string(priority) != `"highest"` {
+				t.Errorf("--help priority = %s, want \"highest\"", priority)
+			}
+		case "--version", "--describe":
+			checked++
+			if !hasConflicts || len(rawStrings(t, option, "conflicts")) == 0 {
+				t.Errorf("%s conflicts missing, want the other options", name)
+			}
+			if hasPriority {
+				t.Errorf("%s priority = %s, want the field omitted", name, priority)
+			}
+		default:
+			if hasPriority {
+				t.Errorf("%s priority = %s, want the field omitted", name, priority)
+			}
+		}
+	}
+	if checked != 3 {
+		t.Fatalf("checked %d meta options, want 3", checked)
+	}
+}
+
+func TestDescribeEventFDNamesBestEffortProfile(t *testing.T) {
+	description := newDescription().StreamSemantics.EventFD.Description
+	if !strings.Contains(description, "best-effort") {
+		t.Errorf("event_fd description = %q, want the best-effort profile", description)
+	}
+	if strings.Contains(description, "synchronous JSONL") {
+		t.Errorf("event_fd description = %q, still says synchronous JSONL", description)
+	}
 }

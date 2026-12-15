@@ -140,7 +140,6 @@ func TestCLIOptionConstraints(t *testing.T) {
 				_, help, err := parseArgs(args)
 				if option.Name == "--help" || conflict == "--help" {
 					// --help takes precedence over every other argument (SPEC §3.5).
-					// The --describe conflicts list still names it until #105.
 					if err != nil || !help {
 						t.Errorf("parseArgs(%q) = help=%v, err=%v, want help", args, help, err)
 					}

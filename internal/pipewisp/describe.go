@@ -15,6 +15,7 @@ type description struct {
 	StreamSemantics streamDescription `json:"stream_semantics"`
 	StateMachine    stateDescription  `json:"state_machine"`
 	SideEffects     []sideEffect      `json:"side_effects"`
+	Capabilities    map[string]any    `json:"capabilities"`
 }
 
 type cliDescription struct {
@@ -30,6 +31,9 @@ type cliOptionDescription struct {
 	Requires    []string `json:"requires,omitempty"`
 	RequiresAny []string `json:"requires_any,omitempty"`
 	Conflicts   []string `json:"conflicts,omitempty"`
+	// Priority "highest" marks --help: it wins over every other argument, so it
+	// is not standalone and lists no conflicts (SPEC §3.5, §9).
+	Priority string `json:"priority,omitempty"`
 }
 
 type streamDescription struct {
@@ -68,6 +72,16 @@ type sideEffect struct {
 	DryRunSupported bool   `json:"dry_run_supported"`
 }
 
+// newCapabilities lists only what this build can do, so it is empty where
+// --events-fd is unsupported (SPEC §9, Q-7).
+func newCapabilities() map[string]any {
+	capabilities := map[string]any{}
+	if eventsFDSupported {
+		capabilities["events_fd"] = map[string]any{"profile": "best-effort"}
+	}
+	return capabilities
+}
+
 func newDescription() description {
 	return description{
 		SchemaVersion: 1,
@@ -89,7 +103,7 @@ func newDescription() description {
 			},
 			EventFD: streamInterfaceDescription{
 				Role:        "observation",
-				Description: "Optional synchronous JSONL lifecycle observations on a writable nonblocking Unix pipe/FIFO/socket or writable Windows PIPE_NOWAIT pipe; invalid descriptors exit 2 before processing.",
+				Description: "Optional best-effort JSONL lifecycle observations (never block the stream; disabled after the first write failure) on a writable nonblocking Unix pipe/FIFO/socket or writable Windows PIPE_NOWAIT pipe; invalid descriptors exit 2 before processing.",
 				Format:      "jsonl",
 				Option:      "--events-fd",
 			},
@@ -108,6 +122,7 @@ func newDescription() description {
 				{From: "idle", Event: "shutdown", To: "shutdown"},
 			},
 		},
+		Capabilities: newCapabilities(),
 		SideEffects: []sideEffect{
 			{Type: "execute-command", Trigger: "ready", Option: "--on-ready", DryRunSupported: true},
 			{Type: "execute-command", Trigger: "first-data", Option: "--on-first-data", DryRunSupported: true},

@@ -58,6 +58,7 @@ func runBinaryStatus(t *testing.T, binary string, args []string, stdin, stdout, 
 	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +156,7 @@ func TestSubprocessPreStartErrorsExitTwo(t *testing.T) {
 
 func TestSubprocessPreStartErrorWithClosedStderrExitsTwo(t *testing.T) {
 	binary := buildPipewispBinary(t)
-	for _, args := range [][]string{{"--bogus"}, {"--idle=0"}, {"--events-fd=999"}} {
+	for _, args := range [][]string{{"--bogus"}, {"--idle=0"}, {"--events-fd=999"}, {"--name=relay", "--events-fd=999"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			stdout := captureFile(t, "stdout")
 			status := runBinaryStatus(t, binary, args, unreadStdin(t, "x"), stdout, closedPipeWriter(t))

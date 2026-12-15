@@ -105,6 +105,22 @@ func TestRunMetaOptionWriteFailures(t *testing.T) {
 	}
 }
 
+// A failed write of the meta output reports its diagnostic with the same bound
+// as a pre-start diagnostic, so a stalled stderr cannot keep the exit at 1
+// from happening (SPEC §3.6, §10). The failure deadline only decides failure.
+func TestRunMetaOptionWriteFailureWithBlockedDiagnosticWriterExitsOne(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"--version"}, {"--describe"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			got := runWithin(t, func() int {
+				return Run(args, panicReader{}, errorWriter{err: errors.New("output unavailable")}, blockedWriter(t))
+			})
+			if got != 1 {
+				t.Fatalf("Run(%q) = %d, want 1", args, got)
+			}
+		})
+	}
+}
+
 func TestRunArgumentErrorsExitTwoWithoutTouchingStreams(t *testing.T) {
 	for _, args := range [][]string{
 		{"--unknown"}, {"positional"}, {"--idle=0"}, {"--idle"}, {"--idle=1s"}, {"--name="},

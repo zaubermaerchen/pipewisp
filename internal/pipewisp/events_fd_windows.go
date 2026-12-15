@@ -11,6 +11,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// eventsFDSupported feeds the --describe capabilities (SPEC §9, Q-7).
+const eventsFDSupported = true
+
 func validateEventDescriptor(fd int) error {
 	handle := windows.Handle(fd)
 	fileType, err := windows.GetFileType(handle)
