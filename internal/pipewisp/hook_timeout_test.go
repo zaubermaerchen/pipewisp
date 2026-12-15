@@ -175,11 +175,17 @@ func runWithInputReleasedAfterHookEvent(t *testing.T, config options, event stri
 	input := &gatedReader{first: []byte("a"), second: []byte("b"), secondReady: make(chan struct{})}
 	release := sync.OnceFunc(input.releaseSecond)
 	var output, diagnostics bytes.Buffer
-	events := make(chan string, 32)
+	diagnosticWriter := writerFunc(func(p []byte) (int, error) {
+		n, err := diagnostics.Write(p)
+		if strings.Contains(string(p), event) {
+			release()
+		}
+		return n, err
+	})
 	done := make(chan int, 1)
 	go func() {
 		defer close(done)
-		done <- runWithOptions(config, input, &output, io.MultiWriter(&diagnostics, &eventChannelWriter{label: "diagnostics", events: events}))
+		done <- runWithOptions(config, input, &output, diagnosticWriter)
 	}()
 	defer func() {
 		release()
@@ -189,8 +195,11 @@ func runWithInputReleasedAfterHookEvent(t *testing.T, config options, event stri
 			t.Error("runWithOptions() did not finish during cleanup")
 		}
 	}()
-	waitForEvent(t, events, event)
-	release()
+	select {
+	case <-input.secondReady:
+	case <-time.After(time.Second):
+		t.Fatalf("did not observe event containing %q", event)
+	}
 	select {
 	case status := <-done:
 		return status, output.String(), diagnostics.String()

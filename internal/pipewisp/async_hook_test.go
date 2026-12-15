@@ -564,3 +564,9 @@ func onlyAsyncHook(t *testing.T, manager *asyncHookManager) *asyncHook {
 	}
 	return nil
 }
+
+func expireAsyncHookTimeout(hook *asyncHook) {
+	// The hour-long timer is still pending when readiness is observed.
+	hook.timeoutTimer.Stop()
+	hook.timeoutTimer.Reset(0)
+}

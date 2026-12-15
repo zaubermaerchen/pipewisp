@@ -187,7 +187,7 @@ func TestAsyncHookRetainedChildTimeoutReportsTimeout(t *testing.T) {
 	defer manager.stopAndWait()
 	manager.start("on-idle", windowsHookProcessTreeCommand(t, "root")+" >NUL 2>NUL", hookContext{event: "idle"}, time.Hour)
 	hook := onlyAsyncHook(t, manager)
-	rootHandle := openWindowsHookProcess(t, uint32(hook.execution.hook.Process.Pid))
+	rootHandle := openAsyncHookRoot(t, hook)
 	waitForWindowsHookProcessMarker(t, child, nil, nil)
 	waitForWindowsHookProcessMarker(t, grandchild, nil, nil)
 	grandchildHandle := openWindowsHookProcess(t, readWindowsHookPID(t, grandchild))
@@ -195,8 +195,7 @@ func TestAsyncHookRetainedChildTimeoutReportsTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForWindowsHookProcessExit(t, rootHandle, "root")
-	hook.timeoutTimer.Stop()
-	hook.timeoutTimer.Reset(0)
+	expireAsyncHookTimeout(hook)
 	waitForEvent(t, events, "type=hook event=idle state=timeout")
 	manager.stopAndWait()
 	waitForWindowsHookProcessExit(t, grandchildHandle, "grandchild")
@@ -266,7 +265,7 @@ func TestAsyncHookTimeoutReportsNaturalDirectFailureSeparately(t *testing.T) {
 	defer manager.stopAndWait()
 	manager.start("on-idle", windowsHookProcessTreeCommand(t, "root-failure"), hookContext{event: "idle"}, time.Hour)
 	hook := onlyAsyncHook(t, manager)
-	rootHandle := openWindowsHookProcess(t, uint32(hook.execution.hook.Process.Pid))
+	rootHandle := openAsyncHookRoot(t, hook)
 	waitForWindowsHookProcessMarker(t, child, nil, nil)
 	waitForWindowsHookProcessMarker(t, grandchild, nil, nil)
 	waitForWindowsHookProcessMarker(t, rootExited, nil, nil)
@@ -276,8 +275,7 @@ func TestAsyncHookTimeoutReportsNaturalDirectFailureSeparately(t *testing.T) {
 	}
 	waitForWindowsHookProcessExit(t, rootHandle, "root")
 	// Expire after the root exits so cleanup preserves its natural failure.
-	hook.timeoutTimer.Stop()
-	hook.timeoutTimer.Reset(0)
+	expireAsyncHookTimeout(hook)
 	waitForEvent(t, events, "type=hook event=idle state=timeout")
 	manager.stopAndWait()
 	waitForWindowsHookProcessExit(t, grandchildHandle, "grandchild")
@@ -535,6 +533,11 @@ func hookProcessTreeGrandchild() {
 }
 
 const windowsWaitTimeout = 0x00000102
+
+func openAsyncHookRoot(t *testing.T, hook *asyncHook) windows.Handle {
+	t.Helper()
+	return openWindowsHookProcess(t, uint32(hook.execution.hook.Process.Pid))
+}
 
 func writeWindowsHookPID(path string) error {
 	// Readers can observe the path as soon as it appears.
