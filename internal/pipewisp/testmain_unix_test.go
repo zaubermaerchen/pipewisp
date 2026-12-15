@@ -15,6 +15,9 @@ import (
 
 const (
 	testChildModeEnv = "PIPEWISP_TEST_CHILD_MODE"
+	// testChildEventWrite runs as a hook and tries to write to the caller's
+	// event descriptor, reporting the outcome in a file named by the environment.
+	testChildEventWrite = "event-write"
 	// testChildStalledReady runs Main and reports, on descriptor 3, the first
 	// stderr write the runtime issues. With --verbose that write is the ready
 	// record.
@@ -43,6 +46,8 @@ const (
 func TestMain(m *testing.M) {
 	var notify *os.File
 	switch os.Getenv(testChildModeEnv) {
+	case testChildEventWrite:
+		eventWriteChild()
 	case testChildStalledReady:
 		notify = os.NewFile(3, "write-issued")
 		diagnosticWriteTestHook = func(_ *diagnosticGate, _ []byte) {

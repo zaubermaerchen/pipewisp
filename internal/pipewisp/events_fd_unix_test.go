@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,14 +18,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestEventEmitterDoesNotPassOwnedDescriptorToHooks(t *testing.T) {
+func TestEventEmitterMarksBothDescriptorsCloseOnExec(t *testing.T) {
 	readEvents, writeEvents := newObservationPipe(t)
 	defer readEvents.Close()
 	defer writeEvents.Close()
 
-	// Make inheritance observable: the descriptor supplied by the caller is
-	// deliberately inheritable, while the duplicate owned by pipewisp must not
-	// be passed to a hook.
+	// Make the effect observable: os.Pipe descriptors are close-on-exec, so
+	// clear the flag on the caller's number first.
 	originalFD := int(testEventFD(t, writeEvents))
 	if _, err := unix.FcntlInt(uintptr(originalFD), unix.F_SETFD, 0); err != nil {
 		t.Fatal(err)
@@ -41,19 +41,121 @@ func TestEventEmitterDoesNotPassOwnedDescriptorToHooks(t *testing.T) {
 	}
 	defer emitter.file.Close()
 
-	flags, err := unix.FcntlInt(ownedFD, unix.F_GETFD, 0)
+	for name, fd := range map[string]uintptr{"owned": ownedFD, "caller": uintptr(originalFD)} {
+		flags, err := unix.FcntlInt(fd, unix.F_GETFD, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flags&unix.FD_CLOEXEC == 0 {
+			t.Errorf("%s event descriptor flags = %#x, want FD_CLOEXEC", name, flags)
+		}
+	}
+}
+
+func TestRunLeavesRejectedEventDescriptorInheritable(t *testing.T) {
+	// A blocking pipe fails validation (O_NONBLOCK is required), so the
+	// caller's descriptor flags must stay as they were (SPEC §7.3).
+	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if flags&unix.FD_CLOEXEC == 0 {
-		t.Fatalf("owned event descriptor flags = %#x, want FD_CLOEXEC", flags)
+	defer read.Close()
+	defer write.Close()
+	fd := int(write.Fd())
+	if err := unix.SetNonblock(fd, false); err != nil {
+		t.Fatal(err)
 	}
-	flags, err = unix.FcntlInt(uintptr(originalFD), unix.F_GETFD, 0)
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	var output, diagnostics bytes.Buffer
+	if got := Run([]string{"--events-fd", strconv.Itoa(fd)}, strings.NewReader("input"), &output, &diagnostics); got != 2 {
+		t.Fatalf("Run() = %d, want 2; diagnostics = %q", got, diagnostics.String())
+	}
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if flags&unix.FD_CLOEXEC != 0 {
-		t.Fatalf("borrowed descriptor flags = %#x, want inheritable", flags)
+		t.Fatalf("rejected descriptor flags = %#x, want FD_CLOEXEC left clear", flags)
+	}
+}
+
+const eventWriteMarker = "HOOK-WROTE-EVENT"
+
+// eventWriteChild runs as the hook process. It tries to write the marker to the
+// caller's original descriptor number and records the outcome, so the parent
+// can tell whether the number was inherited. The number and the marker arrive
+// through the environment, so the hook command text names only this binary.
+func eventWriteChild() {
+	fd, err := strconv.Atoi(os.Getenv(eventWriteFDEnv))
+	if err != nil {
+		panic(err)
+	}
+	result := "written"
+	if _, err := unix.Write(fd, []byte(os.Getenv(eventWriteMarkerEnv)+"\n")); err != nil {
+		result = "failed: " + err.Error()
+	}
+	if err := os.WriteFile(os.Getenv(eventWriteResultEnv), []byte(result), 0o600); err != nil {
+		panic(err)
+	}
+	os.Exit(0)
+}
+
+const (
+	eventWriteFDEnv     = "PIPEWISP_TEST_EVENT_FD"
+	eventWriteMarkerEnv = "PIPEWISP_TEST_EVENT_MARKER"
+	eventWriteResultEnv = "PIPEWISP_TEST_EVENT_RESULT"
+)
+
+// TestHookCannotWriteToEventDestination covers SPEC §7.3 (Q-4). Checking flags
+// alone would not catch a reused descriptor number, so the hook itself (this
+// test binary in child mode) tries to write to the caller's original number,
+// and the reader must see nothing from it.
+func TestHookCannotWriteToEventDestination(t *testing.T) {
+	readEvents, writeEvents := newObservationPipe(t)
+	defer readEvents.Close()
+	defer writeEvents.Close()
+	originalFD := int(testEventFD(t, writeEvents))
+	if _, err := unix.FcntlInt(uintptr(originalFD), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	result := filepath.Join(t.TempDir(), "write-result")
+	t.Setenv(eventWriteFDEnv, strconv.Itoa(originalFD))
+	t.Setenv(eventWriteMarkerEnv, eventWriteMarker)
+	t.Setenv(eventWriteResultEnv, result)
+	// Side-effect records echo the command text, so the marker stays in the
+	// environment and out of the command.
+	hook := testChildModeEnv + "=" + testChildEventWrite + " " + unixQuote(os.Args[0])
+
+	var output, diagnostics bytes.Buffer
+	args := []string{"--events-fd", strconv.Itoa(originalFD), "--on-ready", hook}
+	if got := Run(args, strings.NewReader(""), &output, &diagnostics); got != 0 {
+		t.Fatalf("Run() = %d, want 0; diagnostics = %q", got, diagnostics.String())
+	}
+	contents, err := os.ReadFile(result)
+	if err != nil {
+		t.Fatalf("hook did not run: %v", err)
+	}
+	outcome := strings.TrimSpace(string(contents))
+	t.Logf("hook write to descriptor %d: %s", originalFD, outcome)
+	if outcome == "written" {
+		t.Fatal("hook wrote to the event descriptor number successfully")
+	}
+	// Closing the caller's end leaves no writer, so the reader sees EOF; a
+	// hook that kept the descriptor open would already have exited by now.
+	if err := writeEvents.Close(); err != nil {
+		t.Fatal(err)
+	}
+	received, err := io.ReadAll(readEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(received, []byte(eventWriteMarker)) {
+		t.Fatalf("event destination received hook output: %q", received)
+	}
+	if !bytes.Contains(received, []byte(`"event":"ready"`)) {
+		t.Fatalf("event destination = %q, want pipewisp's own ready record", received)
 	}
 }
 

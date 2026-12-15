@@ -51,6 +51,19 @@ func duplicateEventFile(fd int) (*os.File, error) {
 			_ = unix.Close(ownedFD)
 		}
 	}
+	if err == nil {
+		// A hook that inherited the caller's number would keep the event
+		// destination open after pipewisp exits, so the reader would never see
+		// EOF (shared spec C7, appendix A-9). FD_CLOEXEC is a per-process
+		// descriptor flag, unlike the O_NONBLOCK file status flag that is shared
+		// with the caller's other descriptors, so this does not change how the
+		// caller's own copies behave. It runs only after validation and a
+		// successful duplication, so rejected descriptors are left untouched.
+		if err = setEventDescriptorNonInheritable(fd); err != nil {
+			err = fmt.Errorf("set close-on-exec on descriptor %d: %w", fd, err)
+			_ = unix.Close(ownedFD)
+		}
+	}
 	syscall.ForkLock.RUnlock()
 	if err != nil {
 		return nil, err

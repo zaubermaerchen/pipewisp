@@ -37,7 +37,7 @@ type eventEmitter struct {
 func newEventEmitter(fd int, diagnostics io.Writer) *eventEmitter {
 	file, err := duplicateEventFile(fd)
 	if err != nil {
-		reportDiagnostic(diagnostics, fmt.Errorf("events disabled: duplicate file descriptor %d: %w", fd, err))
+		reportDiagnostic(diagnostics, fmt.Errorf("events disabled: set up file descriptor %d: %w", fd, err))
 		return nil
 	}
 	return &eventEmitter{file: file, diagnostics: diagnostics}

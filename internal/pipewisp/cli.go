@@ -3,6 +3,7 @@ package pipewisp
 // This file parses command-line options and renders the usage text.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -388,14 +389,24 @@ func parseSeparateEventsFD(args []string, optionIndex int) (int, int, error) {
 }
 
 func parseEventsFD(value string) (int, error) {
-	fd, err := strconv.Atoi(value)
-	if err != nil {
-		return 0, fmt.Errorf("invalid file descriptor for --events-fd: %w", err)
+	const message = "--events-fd requires a decimal file descriptor from 3 to 2147483647"
+	if value == "" {
+		return 0, errors.New(message)
 	}
-	if fd < 3 {
-		return 0, fmt.Errorf("--events-fd must be at least 3")
+	// strconv accepts signs, underscores and other forms that SPEC §3.3 rejects,
+	// so check the digits ourselves before converting.
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return 0, errors.New(message)
+		}
 	}
-	return fd, nil
+	// The upper bound is the largest C int: a wider value would wrap onto an
+	// unrelated descriptor when it reaches the syscall (SPEC §7.2, Q-13).
+	fd, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || fd < 3 {
+		return 0, errors.New(message)
+	}
+	return int(fd), nil
 }
 
 func parseSeparateDuration(args []string, optionIndex int, option string) (time.Duration, int, error) {
