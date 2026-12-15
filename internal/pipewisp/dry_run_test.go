@@ -341,24 +341,13 @@ func TestHookTimeoutStopsProcessWhileSideEffectCallbackBlocks(t *testing.T) {
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
 	callbackEntered := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- executeHookWithControlAndSideEffect(
-			command,
-			hookContext{event: "ready"},
-			io.Discard,
-			timeout,
-			nil,
-			nil,
-			func(executed bool, reason string) {
-				if !executed || reason != "" {
-					return
-				}
-				close(callbackEntered)
-				<-release
-			},
-		)
-	}()
+	done, expire := startHookWithControlledTimeout(t, command, io.Discard, timeout, func(executed bool, reason string) {
+		if !executed || reason != "" {
+			return
+		}
+		close(callbackEntered)
+		<-release
+	})
 
 	select {
 	case <-callbackEntered:
@@ -366,6 +355,7 @@ func TestHookTimeoutStopsProcessWhileSideEffectCallbackBlocks(t *testing.T) {
 		t.Fatal("side-effect callback was not reached after process start")
 	}
 	waitForHookFile(t, startedPath)
+	expire()
 	// Keep the callback blocked past natural completion so a missing timeout
 	// cannot pass merely because the process has not reached its marker yet.
 	time.Sleep(processDuration + 100*time.Millisecond)

@@ -551,3 +551,16 @@ func waitForMarkerCount(t *testing.T, path, marker string, count int) {
 		}
 	}
 }
+
+func onlyAsyncHook(t *testing.T, manager *asyncHookManager) *asyncHook {
+	t.Helper()
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if len(manager.hooks) != 1 {
+		t.Fatalf("active async hooks = %d, want 1", len(manager.hooks))
+	}
+	for hook := range manager.hooks {
+		return hook
+	}
+	return nil
+}

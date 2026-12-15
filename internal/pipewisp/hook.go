@@ -248,11 +248,7 @@ func (execution *hookExecution) stopAndWait(waitErr error, waitReceived bool) ho
 }
 
 func executeHookWithControl(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func()) error {
-	return executeHookWithControlAndSideEffect(command, context, diagnostics, timeout, tracker, beforeStart, nil)
-}
-
-func executeHookWithControlAndSideEffect(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func(), sideEffect func(executed bool, reason string)) error {
-	return executeHookObserved(command, context, diagnostics, timeout, tracker, beforeStart, sideEffect, false)
+	return executeHookObserved(command, context, diagnostics, timeout, tracker, beforeStart, nil, false)
 }
 
 // errHookNotStarted reports that an ordinary hook was not started because a
@@ -264,6 +260,10 @@ var errHookNotStarted = errors.New("hook not started: termination recorded")
 // recorded by then returns errHookNotStarted; any later signal, including one
 // that arrives while beforeStart writes diagnostics, cancels the hook.
 func executeHookObserved(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func(), sideEffect func(executed bool, reason string), skipIfTerminated bool) error {
+	return executeHookObservedWithTimer(command, context, diagnostics, timeout, tracker, beforeStart, sideEffect, skipIfTerminated, time.NewTimer)
+}
+
+func executeHookObservedWithTimer(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func(), sideEffect func(executed bool, reason string), skipIfTerminated bool, newTimer func(time.Duration) *time.Timer) error {
 	if tracker != nil && !skipIfTerminated {
 		// A signal accepted before this invocation belongs to the surrounding
 		// lifecycle outcome, not to a hook that has not started yet. Drain it
@@ -285,7 +285,7 @@ func executeHookObserved(command string, context hookContext, diagnostics io.Wri
 	var onStarted func()
 	if timeout > 0 {
 		onStarted = func() {
-			timer = time.NewTimer(timeout)
+			timer = newTimer(timeout)
 			timeoutC = timer.C
 		}
 	}

@@ -28,16 +28,14 @@ func TestHookTimeoutStopsOrdinaryChildAndGrandchild(t *testing.T) {
 	command := unixHookProcessTreeCommand(child, grandchild, childCompleted, grandchildCompleted)
 
 	var diagnostics bytes.Buffer
-	done := make(chan error, 1)
-	go func() {
-		done <- executeHookWithControl(command, hookContext{event: "ready"}, &diagnostics, 500*time.Millisecond, nil, nil)
-	}()
+	done, expire := startHookWithControlledTimeout(t, command, &diagnostics, 500*time.Millisecond, nil)
 	waitForHookProcessMarker(t, child)
 	waitForHookProcessMarker(t, grandchild)
+	expire()
 	err := <-done
 	var timeoutErr *hookTimeoutError
 	if !errors.As(err, &timeoutErr) {
-		t.Fatalf("executeHookWithControl() error = %v, want hook timeout", err)
+		t.Fatalf("hook error = %v, want hook timeout", err)
 	}
 	waitForUnixHookProcessExit(t, child)
 	waitForUnixHookProcessExit(t, grandchild)
@@ -81,22 +79,21 @@ func TestHookTimeoutPreservesExternalRootSIGKILL(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "child.completed")
+	root := filepath.Join(directory, "root.pid")
 	childCommand := "sleep 1; printf done > " + unixQuote(completed)
-	command := "sh -c " + unixQuote(childCommand) + " & " + unixHookPIDMarkerCommand(child, "$!") + "; kill -KILL $$"
+	command := unixHookPIDMarkerCommand(root, "$$") + "; sh -c " + unixQuote(childCommand) + " & " + unixHookPIDMarkerCommand(child, "$!") + "; kill -KILL $$"
 
 	var diagnostics bytes.Buffer
-	done := make(chan error, 1)
-	go func() {
-		// The timeout must beat hookWaitDelay so it observes the externally
-		// killed root while the child still holds the diagnostic descriptor.
-		done <- executeHookWithControl(command, hookContext{event: "ready"}, &diagnostics, 100*time.Millisecond, nil, nil)
-	}()
+	done, expire := startHookWithControlledTimeout(t, command, &diagnostics, 100*time.Millisecond, nil)
 	waitForHookProcessMarker(t, child)
+	// Observe the external kill before timeout can stop the boundary itself.
+	waitForUnixHookProcessExit(t, root)
+	expire()
 
 	err := <-done
 	var processErr *hookProcessError
 	if !errors.As(err, &processErr) {
-		t.Fatalf("executeHookWithControl() error = %v, want externally killed hook process", err)
+		t.Fatalf("hook error = %v, want externally killed hook process", err)
 	}
 	signal, signaled := processStateSignal(processErr.state)
 	if !signaled || signal != syscall.SIGKILL {
@@ -216,14 +213,21 @@ func TestAsyncHookRetainedChildTimeoutReportsTimeout(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "completed")
+	rootExited := filepath.Join(directory, "root.pid")
 	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 5; printf done > " + unixQuote(completed)
-	command := "sh -c " + unixQuote(childCommand) + " >/dev/null 2>&1 &"
+	command := unixHookPIDMarkerCommand(rootExited, "$$") + "; sh -c " + unixQuote(childCommand) + " >/dev/null 2>&1 &"
 	events := make(chan string, 16)
 	var diagnostics bytes.Buffer
 	reporter := newVerboseReporter(io.MultiWriter(&diagnostics, &eventChannelWriter{label: "diagnostics", events: events}), true)
 	manager := newAsyncHookManager(reporter)
-	manager.start("on-idle", command, hookContext{event: "idle"}, 300*time.Millisecond)
+	defer manager.stopAndWait()
+	manager.start("on-idle", command, hookContext{event: "idle"}, time.Hour)
+	hook := onlyAsyncHook(t, manager)
 	waitForHookProcessMarker(t, child)
+	waitForHookProcessMarker(t, rootExited)
+	waitForUnixHookProcessExit(t, rootExited)
+	hook.timeoutTimer.Stop()
+	hook.timeoutTimer.Reset(0)
 	waitForEvent(t, events, "type=hook event=idle state=timeout")
 	manager.stopAndWait()
 	waitForUnixHookProcessExit(t, child)
@@ -268,17 +272,22 @@ func TestAsyncHookShutdownReportsNaturalDirectFailureOnce(t *testing.T) {
 func TestAsyncHookTimeoutReportsNaturalDirectFailureSeparately(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
-	rootExited := filepath.Join(directory, "root.exited")
+	rootExited := filepath.Join(directory, "root.pid")
 	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 3"
-	command := "sh -c " + unixQuote(childCommand) + " & printf done > " + unixQuote(rootExited) + "; exit 7"
+	command := "sh -c " + unixQuote(childCommand) + " & " + unixHookPIDMarkerCommand(rootExited, "$$") + "; while [ ! -e " + unixQuote(child) + " ]; do sleep 0.01; done; exit 7"
 	events := make(chan string, 16)
 	var diagnostics bytes.Buffer
 	reporter := newVerboseReporter(io.MultiWriter(&diagnostics, &eventChannelWriter{label: "diagnostics", events: events}), true)
 	manager := newAsyncHookManager(reporter)
-	manager.start("on-idle", command, hookContext{event: "idle"}, 50*time.Millisecond)
+	defer manager.stopAndWait()
+	manager.start("on-idle", command, hookContext{event: "idle"}, time.Hour)
+	hook := onlyAsyncHook(t, manager)
 	waitForHookProcessMarker(t, child)
 	waitForHookProcessMarker(t, rootExited)
-	// The timeout fires while WaitDelay still retains the natural root result.
+	waitForUnixHookProcessExit(t, rootExited)
+	// Expire after the root exits so cleanup preserves its natural failure.
+	hook.timeoutTimer.Stop()
+	hook.timeoutTimer.Reset(0)
 	waitForEvent(t, events, "type=hook event=idle state=timeout")
 	manager.stopAndWait()
 	waitForUnixHookProcessExit(t, child)
