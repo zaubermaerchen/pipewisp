@@ -9,9 +9,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/zaubermaerchen/khsier"
 )
 
 func TestIdleSignalDuringHookSkipsNewResume(t *testing.T) {
@@ -231,5 +234,60 @@ func waitForFile(t *testing.T, path string) {
 		case <-deadline.C:
 			t.Fatalf("file %q was not created", path)
 		}
+	}
+}
+
+// signalOnWrite records a termination signal in the tracker when a diagnostic
+// line containing marker is written, which places the signal between the
+// event record and the start of an async hook.
+type signalOnWrite struct {
+	marker  string
+	tracker *signalTracker
+	buffer  bytes.Buffer
+}
+
+func (w *signalOnWrite) Write(p []byte) (int, error) {
+	n, err := w.buffer.Write(p)
+	if strings.Contains(string(p), w.marker) {
+		w.tracker.remember(syscall.SIGTERM)
+	}
+	return n, err
+}
+
+// TestAsyncHooksDoNotStartAfterTermination requires the async idle and resume
+// hooks to observe a recorded termination before they start, as the sync
+// branches do.
+func TestAsyncHooksDoNotStartAfterTermination(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		event  khsier.Event
+		marker string
+		opts   options
+	}{
+		{name: "on-idle.async", event: khsier.Event{Kind: khsier.EventIdle}, marker: "event=idle",
+			opts: options{onIdleAsyncSet: true, onIdleAsync: "true"}},
+		{name: "on-resume.async", event: khsier.Event{Kind: khsier.EventResume}, marker: "event=resume",
+			opts: options{onResumeAsyncSet: true, onResumeAsync: "true"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tracker := &signalTracker{signals: make(chan os.Signal, 1)}
+			sink := &signalOnWrite{marker: tt.marker, tracker: tracker}
+			reporter := newVerboseReporter(sink, true)
+			tt.opts.verbose = true
+			asyncHooks := newAsyncHookManager(reporter)
+			defer asyncHooks.stopAndWait()
+			runner := &idleCopyRunner{
+				opts: tt.opts, diagnostics: reporter, tracker: tracker, state: newLifecycleState(),
+				stream:     &idleObservedStream{in: strings.NewReader(""), writer: newIdleWritePump(io.Discard), tracker: tracker},
+				hooks:      &hookRunner{opts: tt.opts, diagnostics: reporter, tracker: tracker},
+				asyncHooks: asyncHooks,
+			}
+			if runner.handleEvent(tt.event) {
+				t.Fatal("handleEvent() = true, want false after termination")
+			}
+			if strings.Contains(sink.buffer.String(), "state=start") {
+				t.Fatalf("diagnostics = %q, want no async hook start after termination", sink.buffer.String())
+			}
+		})
 	}
 }

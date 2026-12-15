@@ -23,6 +23,14 @@ type signalTracker struct {
 	mu         sync.Mutex
 	notify     chan struct{}
 	generation uint64
+	// forwarded marks a tracker whose signals channel is fed by
+	// forwardSignals. That goroutine records every delivered signal itself,
+	// before it sends the copy, so a consumer treats the copy as a wake-up
+	// only; remembering it again would count one signal twice.
+	forwarded bool
+	// quiesce, when set, stops signal delivery and moves every accepted
+	// signal into the tracker. It must be idempotent.
+	quiesce func()
 }
 
 type completionKind uint8
@@ -42,11 +50,22 @@ func (tracker *signalTracker) poll() os.Signal {
 	for {
 		select {
 		case sig := <-tracker.signals:
-			// Keep the first signal because later signals cannot change the shell-visible status.
-			tracker.remember(sig)
+			// receive records the value here only if this tracker is not forwarded; a forwarded tracker's
+			// forwarder is the sole recorder, so the value is only a wake-up. remember keeps the first
+			// recorded signal, which alone decides the shell-visible status.
+			tracker.receive(sig)
 		default:
 			return tracker.firstSignal()
 		}
+	}
+}
+
+// receive handles a value taken from the signals channel. On a forwarded
+// tracker the value was recorded before it was sent, so it is not recorded
+// again.
+func (tracker *signalTracker) receive(sig os.Signal) {
+	if !tracker.forwarded {
+		tracker.remember(sig)
 	}
 }
 
@@ -95,7 +114,7 @@ func (tracker *signalTracker) waitForCopy(copyDone <-chan error) completion {
 	}
 	select {
 	case sig := <-tracker.signals:
-		tracker.remember(sig)
+		tracker.receive(sig)
 		return completion{signal: tracker.firstSignal()}
 	case err := <-copyDone:
 		// A signal delivered with copy completion must win even when both are ready.
@@ -166,6 +185,11 @@ func finishCompletionWithTracker(done completion, runShutdown func() error, diag
 
 	if tracker != nil {
 		// Cleanup is synchronous, so recheck after shutdown to catch a signal during the hook.
+		// Stop delivery before the last read: a signal moved from raw to the
+		// forwarder after a plain poll would otherwise never be seen (Q-12).
+		if tracker.quiesce != nil {
+			tracker.quiesce()
+		}
 		if sig := tracker.poll(); sig != nil {
 			done.signal = sig
 		}

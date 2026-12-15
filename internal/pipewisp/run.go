@@ -6,6 +6,7 @@ package pipewisp
 import (
 	"fmt"
 	"io"
+	"os"
 )
 
 // exitUsage is the status for pre-start validation errors (SPEC §3.6, §10).
@@ -25,23 +26,54 @@ func metaOutputStatus(diagnostics io.Writer, err error) int {
 
 // Run executes pipewisp with the supplied command-line arguments and streams.
 // It returns the process exit status without calling os.Exit. The process
-// entry point must call SubscribeSIGPIPE before Run.
+// entry point must call SubscribeSIGPIPE before Main or Run.
 func Run(args []string, in io.Reader, out, diagnostics io.Writer) int {
+	status, _ := runArgs(args, in, out, diagnostics)
+	return status
+}
+
+// exitProcess is replaceable by tests; Main is the only caller.
+var exitProcess = os.Exit
+
+// Main is the process entry point. It runs pipewisp and ends the process. When
+// a termination signal decided the outcome, it re-raises that signal after the
+// cleanup, so the parent observes a termination by the signal; exit(128+n) is
+// only the fallback if the process survives (SPEC §8.2, Q-2, Q-18). Windows
+// has no re-raise and exits with the status (SPEC §8.5).
+func Main(args []string, in io.Reader, out, diagnostics io.Writer) {
+	// Main ends the process, so the termination signals may stay caught until
+	// then (see keepTerminationSignals). The reset only matters when a test
+	// replaces exitProcess.
+	keepTerminationSignals = true
+	defer func() { keepTerminationSignals = false }()
+	finishProcess(runArgs(args, in, out, diagnostics))
+}
+
+func finishProcess(status int, sig os.Signal) {
+	if sig != nil {
+		reraise(sig)
+	}
+	exitProcess(status)
+}
+
+// runArgs returns the exit status and, when a termination signal decided it,
+// that signal.
+func runArgs(args []string, in io.Reader, out, diagnostics io.Writer) (int, os.Signal) {
 	opts, help, err := parseArgs(args)
 	if err != nil {
 		reportDiagnostic(diagnostics, err)
-		return exitUsage
+		return exitUsage, nil
 	}
 	if help {
-		return metaOutputStatus(diagnostics, printUsage(out))
+		return metaOutputStatus(diagnostics, printUsage(out)), nil
 	}
 	if opts.showDescription {
-		return metaOutputStatus(diagnostics, printDescription(out))
+		return metaOutputStatus(diagnostics, printDescription(out)), nil
 	}
 	if opts.showVersion {
-		return metaOutputStatus(diagnostics, printVersion(out))
+		return metaOutputStatus(diagnostics, printVersion(out)), nil
 	}
-	return runWithOptions(opts, in, out, diagnostics)
+	return runWithOptionsSignal(opts, in, out, diagnostics)
 }
 
 func run(in io.Reader, out io.Writer, diagnostics io.Writer) int {
@@ -49,6 +81,15 @@ func run(in io.Reader, out io.Writer, diagnostics io.Writer) int {
 }
 
 func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Writer) int {
+	status, _ := runWithOptionsSignal(opts, in, out, diagnostics)
+	return status
+}
+
+func runWithOptionsSignal(opts options, in io.Reader, out io.Writer, diagnostics io.Writer) (int, os.Signal) {
+	// Every stderr write goes through the gate so a stalled stderr cannot hold
+	// up the cleanup after a termination signal (SPEC §8.4).
+	gate := newDiagnosticGate(diagnostics)
+	diagnostics = gate
 	state := newLifecycleState()
 	countedOut := state.writer(out)
 	reporter := newNamedVerboseReporter(diagnostics, opts.name, opts.verbose)
@@ -62,11 +103,11 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 	if opts.eventsFDSet {
 		if err := validateEventDescriptor(opts.eventsFD); err != nil {
 			reportDiagnostic(diagnostics, fmt.Errorf("invalid --events-fd %d: %w", opts.eventsFD, err))
-			return exitUsage
+			return exitUsage, nil
 		}
 		state.events = newEventEmitter(opts.eventsFD, asyncHooks.diagnostics)
 		if state.events == nil {
-			return exitUsage
+			return exitUsage, nil
 		}
 		defer state.events.close()
 	}
@@ -74,7 +115,7 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 	asyncHooks.dryRun = opts.dryRun
 
 	// Subscribe before ready so a signal during readiness is retained for final status selection.
-	tracker, stopSignals := subscribePassthroughSignals()
+	tracker, stopSignals := subscribePassthroughSignals(gate)
 	defer stopSignals()
 
 	hooks := &hookRunner{opts: opts, diagnostics: diagnostics, tracker: tracker, events: state.events}
@@ -86,9 +127,23 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 	if opts.onReadySet {
 		if err := hooks.run("on-ready", opts.onReady, readyContext); err != nil {
 			if sig := tracker.poll(); sig != nil {
+				// A signal is already recorded, typically the one that
+				// cancelled the hook. Cleanup proceeds as for any signal,
+				// with delivery still active so that a second signal can
+				// stop --on-shutdown.
 				done = completion{signal: sig}
 			} else {
-				return 1
+				// The hook failed on its own, which excludes shutdown (SPEC
+				// §6.7). Stop delivery before the last read, as the final
+				// decision of finishCompletionWithTracker does, so a signal
+				// still in flight decides only the exit.
+				if tracker.quiesce != nil {
+					tracker.quiesce()
+				}
+				if sig := tracker.poll(); sig != nil {
+					return signalExitCode(sig), sig
+				}
+				return 1, nil
 			}
 		}
 	}
@@ -173,7 +228,14 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 			return hooks.run("on-shutdown", opts.onShutdown, shutdownContext)
 		}
 	}
-	return finishCompletionWithTracker(done, runShutdown, diagnostics, tracker)
+	status := finishCompletionWithTracker(done, runShutdown, diagnostics, tracker)
+	// finishCompletionWithTracker stopped signal delivery and drained it
+	// before its final decision, so a signal that arrived during cleanup is
+	// included and decides the final status (Q-12).
+	if sig := tracker.firstSignal(); sig != nil {
+		return status, sig
+	}
+	return status, done.signal
 }
 
 func closeInput(in io.Reader) {

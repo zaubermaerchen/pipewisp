@@ -84,28 +84,10 @@ func (emitter *eventEmitter) emitRecord(record any) {
 	}
 	if err != nil {
 		emitter.disabled = true
-		writer, prefix := emitter.diagnostics, verbosePrefix
-		warning := fmt.Errorf("events disabled: %w", err)
-		fileWriter := false
-		// Only os.File supports concurrent writes here; keep arbitrary writers serialized.
-		switch diagnostics := writer.(type) {
-		case *synchronizedWriter:
-			if _, ok := diagnostics.out.(*os.File); ok {
-				writer = diagnostics.out
-				fileWriter = true
-			}
-		case *verboseReporter:
-			prefix = diagnostics.prefix
-			if _, ok := diagnostics.out.(*os.File); ok {
-				writer = diagnostics.out
-				fileWriter = true
-			}
-		}
-		if fileWriter {
-			go func() { _, _ = fmt.Fprintf(writer, "%s%v\n", prefix, warning) }()
-		} else {
-			go reportDiagnostic(writer, warning)
-		}
+		// The warning goes through the serialized diagnostics writer (stderr is
+		// always wrapped by diagnosticGate), from a goroutine so a stalled
+		// stderr cannot block the stream path holding emitter.mu.
+		go reportDiagnostic(emitter.diagnostics, fmt.Errorf("events disabled: %w", err))
 	}
 }
 

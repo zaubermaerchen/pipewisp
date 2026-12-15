@@ -43,8 +43,18 @@ func (runner *hookRunner) run(name, command string, context hookContext) error {
 	diagnostics := runner.diagnostics
 	timeout, ignoreErrors, dryRun := runner.opts.hookTimeout, runner.opts.ignoreHookErrors, runner.opts.dryRun
 	tracker, events := runner.tracker, runner.events
+	// A termination that was already recorded ends the lifecycle, so no
+	// ordinary hook starts: a hook that never exits would hold up the cleanup
+	// until a second signal. on-shutdown is that cleanup and still runs. A
+	// signal that arrives while a hook runs cancels it instead
+	// (executeHookObserved). A hook that is not started leaves no verbose
+	// record, no side-effect event and no dry-run report (SPEC §8.2, Q-20).
+	ordinary := name != "on-shutdown"
 	reporter := verboseForWriter(diagnostics)
 	if dryRun {
+		if ordinary && tracker != nil && tracker.poll() != nil {
+			return nil
+		}
 		if events != nil {
 			events.emitSideEffect(context.event, command, false, "dry-run")
 		}
@@ -53,18 +63,34 @@ func (runner *hookRunner) run(name, command string, context hookContext) error {
 	}
 
 	var started time.Time
-	if reporter != nil {
-		reporter.hookStart(context.event)
+	startWritten := false
+	// The start record is written just before the start attempt, after the
+	// observation point of the hook was taken, so a signal that arrives
+	// during that write cancels the hook instead of going unnoticed (SPEC
+	// §11.2.1).
+	beforeStart := func() {
+		if reporter != nil {
+			reporter.hookStart(context.event)
+			startWritten = true
+		}
+		started = time.Now()
 	}
 	var err error
 	if events == nil {
-		err = executeHookWithControl(command, context, diagnostics, timeout, tracker, func() { started = time.Now() })
+		err = executeHookObserved(command, context, diagnostics, timeout, tracker, beforeStart, nil, ordinary)
 	} else {
-		err = executeHookWithControlAndSideEffect(command, context, diagnostics, timeout, tracker, func() { started = time.Now() }, func(executed bool, reason string) {
+		err = executeHookObserved(command, context, diagnostics, timeout, tracker, beforeStart, func(executed bool, reason string) {
 			events.emitSideEffect(context.event, command, executed, reason)
-		})
+		}, ordinary)
+	}
+	if errors.Is(err, errHookNotStarted) {
+		return nil
 	}
 	if reporter != nil {
+		if !startWritten {
+			// The failure came before the start attempt; keep the start/end pair.
+			reporter.hookStart(context.event)
+		}
 		reporter.hookEnd(context.event, started, err)
 	}
 	if err != nil {
@@ -226,7 +252,19 @@ func executeHookWithControl(command string, context hookContext, diagnostics io.
 }
 
 func executeHookWithControlAndSideEffect(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func(), sideEffect func(executed bool, reason string)) error {
-	if tracker != nil {
+	return executeHookObserved(command, context, diagnostics, timeout, tracker, beforeStart, sideEffect, false)
+}
+
+// errHookNotStarted reports that an ordinary hook was not started because a
+// termination had been recorded. Nothing was written for it.
+var errHookNotStarted = errors.New("hook not started: termination recorded")
+
+// executeHookObserved runs one hook under signal and timeout control. With
+// skipIfTerminated, the observation point is taken first and a termination
+// recorded by then returns errHookNotStarted; any later signal, including one
+// that arrives while beforeStart writes diagnostics, cancels the hook.
+func executeHookObserved(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func(), sideEffect func(executed bool, reason string), skipIfTerminated bool) error {
+	if tracker != nil && !skipIfTerminated {
 		// A signal accepted before this invocation belongs to the surrounding
 		// lifecycle outcome, not to a hook that has not started yet. Drain it
 		// before taking this invocation's observation point.
@@ -238,6 +276,9 @@ func executeHookWithControlAndSideEffect(command string, context hookContext, di
 	if tracker != nil {
 		signalGeneration, signalDone = tracker.beginHookObservation()
 		signalC = tracker.signals
+		if skipIfTerminated && tracker.poll() != nil {
+			return errHookNotStarted
+		}
 	}
 	var timeoutC <-chan time.Time
 	var timer *time.Timer
@@ -308,8 +349,10 @@ func executeHookWithControlAndSideEffect(command string, context hookContext, di
 			}
 			return complete(stopHookAndWait(boundary, hook, waitDone, timeout, nil))
 		case sig := <-signalC:
-			tracker.remember(sig)
-			if sig == nil {
+			tracker.receive(sig)
+			// A forwarded copy of a signal recorded before this hook's
+			// observation point is not a new signal (Q-12 needs a distinct one).
+			if sig == nil || !tracker.generationChanged(signalGeneration) {
 				continue
 			}
 			select {

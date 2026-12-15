@@ -213,9 +213,18 @@ order may change. The record format is documented in
 | A write error on `--help`, `--version`, or `--describe` output other than a broken pipe | 1 |
 | A strict hook failure (`--on-ready`, `--on-first-data`, a synchronous idle/resume hook, or `--on-shutdown`) | 1 |
 | Argument errors and other pre-start validation errors, including `--events-fd` | 2 |
-| SIGINT / Ctrl+C | 130 |
-| SIGTERM (Unix) | 143 |
-| SIGHUP (Unix) | 129 |
+| SIGINT, SIGTERM, or SIGHUP (Unix) | Terminated by that signal (see below) |
+| Ctrl+C (Windows) | 130 |
+
+On Unix, a termination signal (SIGINT, SIGTERM, or SIGHUP) ends pipewisp by
+that same signal: after cleanup it restores the signal's default action and
+raises it again, so a parent that inspects the wait status sees a death by the
+signal rather than a plain exit. A shell reports this as 128 plus the signal
+number (130, 143, or 129), the same value as before. Only if the process is
+still alive after the re-raise does it exit with that 128+n status. Windows has
+no equivalent, so Ctrl+C exits with 130. SIGINT or SIGHUP that was already
+ignored when pipewisp started (for example under `nohup`) stays ignored and
+does not trigger cleanup.
 
 A pre-start error reads no stdin and writes nothing to stdout. `-h` or
 `--help` anywhere in the arguments, even where an option expects a value, prints
@@ -223,8 +232,12 @@ the usage and exits 0 without validating the other arguments.
 
 `--on-shutdown` runs after EOF, I/O errors, downstream disconnect, and handled
 signals (not after a failed `--on-ready`); a signal status wins over a hook
-failure. See [docs/SPEC.md](docs/SPEC.md) (in Japanese) for the per-hook
-failure rules and exact precedence.
+failure. A termination signal that arrives after shutdown has already begun
+(for example while `--on-shutdown` runs after EOF) does not restart cleanup:
+`shutdown` and `--on-shutdown` happen at most once and `PIPEWISP_REASON` keeps
+the original reason, but the signal decides how the process ends. See
+[docs/SPEC.md](docs/SPEC.md) (in Japanese) for the per-hook failure rules and
+exact precedence.
 
 On Unix, pipewisp subscribes to SIGPIPE first thing at startup, before it
 writes anything, rather than ignoring it. A closed downstream is therefore
@@ -242,8 +255,11 @@ Cleanup cannot run after SIGKILL, an unrecoverable process crash, or power
 loss, because those conditions do not allow a user-space hook to execute.
 Hooks are stopped through a process group (Unix) or Job Object (Windows);
 processes that deliberately detach from it are not supervised. A slow or
-blocked stderr can delay a synchronous `--verbose` record, and with it hooks and
-signal handling.
+blocked stderr can delay a synchronous `--verbose` record, and with it hooks
+and the rest of normal operation. A termination signal does not wait for a
+blocked stdin, stdout, `--events-fd`, or stderr (including `--verbose` and
+`--dry-run` records and forwarded hook output): cleanup proceeds, and records
+or exit diagnostics that cannot be written are dropped.
 
 ## Design principles
 
