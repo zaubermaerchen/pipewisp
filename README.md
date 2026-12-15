@@ -170,7 +170,7 @@ for each configured hook, to a descriptor you own:
 {"event":"side-effect","type":"execute-command","trigger":"ready","command":"prepare","executed":true,"timestamp":"2025-01-01T00:00:00Z"}
 ```
 
-Event delivery is best-effort: writes never wait for the reader, and the first
+Event delivery uses the `best-effort` profile: writes never wait for the reader, and the first
 write failure (including a short write) disables further events with one
 warning on stderr while the stream and hooks continue. Consequently:
 
@@ -228,7 +228,9 @@ no equivalent, so Ctrl+C exits with 130. SIGINT or SIGHUP that was already
 ignored when pipewisp started (for example under `nohup`) stays ignored and
 does not trigger cleanup.
 
-A pre-start error reads no stdin and writes nothing to stdout. `-h` or
+A pre-start error reads no stdin and writes nothing to stdout. Its diagnostic
+is one write to stderr that pipewisp waits for at most 200 ms, so a closed or
+stalled stderr still gives status `2` (the diagnostic may be lost). `-h` or
 `--help` anywhere in the arguments, even where an option expects a value, prints
 the usage and exits 0 without validating the other arguments.
 

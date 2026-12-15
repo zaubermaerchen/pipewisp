@@ -10,6 +10,9 @@ import (
 	"os"
 )
 
+// eventsFDSupported feeds the --describe capabilities (SPEC §9, Q-7).
+const eventsFDSupported = false
+
 var errEventFDUnsupported = errors.New("event file descriptors are unsupported on this platform")
 
 func validateEventDescriptor(int) error {

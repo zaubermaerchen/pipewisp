@@ -15,12 +15,14 @@ const exitUsage = 2
 // metaOutputStatus maps the write result of --help, --version or --describe to
 // an exit status. A downstream disconnect is a normal end, judged the same way
 // as for the stream, and writes no diagnostic; any other write error is
-// reported and exits 1 (SPEC §10).
+// reported and exits 1 (SPEC §10). The report is bounded like a pre-start
+// diagnostic: the process exits right after it, and a stalled stderr must not
+// hold the exit.
 func metaOutputStatus(diagnostics io.Writer, err error) int {
 	if err == nil || isDownstreamDisconnect(err) {
 		return 0
 	}
-	reportDiagnostic(diagnostics, err)
+	reportPreStartDiagnostic(diagnostics, err)
 	return 1
 }
 
@@ -61,7 +63,7 @@ func finishProcess(status int, sig os.Signal) {
 func runArgs(args []string, in io.Reader, out, diagnostics io.Writer) (int, os.Signal) {
 	opts, help, err := parseArgs(args)
 	if err != nil {
-		reportDiagnostic(diagnostics, err)
+		reportPreStartDiagnostic(diagnostics, err)
 		return exitUsage, nil
 	}
 	if help {
@@ -86,6 +88,10 @@ func runWithOptions(opts options, in io.Reader, out io.Writer, diagnostics io.Wr
 }
 
 func runWithOptionsSignal(opts options, in io.Reader, out io.Writer, diagnostics io.Writer) (int, os.Signal) {
+	// Pre-start errors bypass the gate and the reporters and write to the
+	// caller's stderr directly: they exit before any signal is subscribed, and
+	// their write has its own bound (SPEC §3.6).
+	stderr := diagnostics
 	// Every stderr write goes through the gate so a stalled stderr cannot hold
 	// up the cleanup after a termination signal (SPEC §8.4).
 	gate := newDiagnosticGate(diagnostics)
@@ -102,13 +108,15 @@ func runWithOptionsSignal(opts options, in io.Reader, out io.Writer, diagnostics
 	}
 	if opts.eventsFDSet {
 		if err := validateEventDescriptor(opts.eventsFD); err != nil {
-			reportDiagnostic(diagnostics, fmt.Errorf("invalid --events-fd %d: %w", opts.eventsFD, err))
+			reportPreStartDiagnostic(stderr, fmt.Errorf("invalid --events-fd %d: %w", opts.eventsFD, err))
 			return exitUsage, nil
 		}
-		state.events = newEventEmitter(opts.eventsFD, asyncHooks.diagnostics)
-		if state.events == nil {
+		emitter, err := openEventEmitter(opts.eventsFD, asyncHooks.diagnostics)
+		if err != nil {
+			reportPreStartDiagnostic(stderr, err)
 			return exitUsage, nil
 		}
+		state.events = emitter
 		defer state.events.close()
 	}
 	asyncHooks.events = state.events

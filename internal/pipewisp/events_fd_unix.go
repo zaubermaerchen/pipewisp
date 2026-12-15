@@ -12,6 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// eventsFDSupported feeds the --describe capabilities (SPEC §9, Q-7).
+const eventsFDSupported = true
+
 func validateEventDescriptor(fd int) error {
 	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
 	if err != nil {
