@@ -547,11 +547,7 @@ func TestSubprocessSignalDuringShutdownAfterEOF(t *testing.T) {
 
 func TestSubprocessShutdownTimeoutPreservesEOFReason(t *testing.T) {
 	binary := buildPipewispBinary(t)
-	directory := t.TempDir()
-	reasonMarker := filepath.Join(directory, "reason.marker")
-	shutdownCommand := "printf '%s' \"$PIPEWISP_REASON\" > " + unixQuote(reasonMarker) + "; sleep 1"
-
-	cmd := exec.Command(binary, "--hook-timeout", "20ms", "--on-shutdown", shutdownCommand)
+	cmd := exec.Command(binary, "--verbose", "--hook-timeout", "20ms", "--on-shutdown", "sleep 1")
 	cmd.Stdin = strings.NewReader("")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -565,10 +561,14 @@ func TestSubprocessShutdownTimeoutPreservesEOFReason(t *testing.T) {
 	if elapsed := time.Since(startedAt); elapsed >= 2*time.Second {
 		t.Fatalf("timed-out shutdown hook took %s, want less than 2s", elapsed)
 	}
-	if got, want := readMarker(t, reasonMarker), "eof"; got != want {
-		t.Fatalf("shutdown reason marker = %q, want %q", got, want)
+	got := stderr.String()
+	if !strings.Contains(got, "type=event event=shutdown reason=eof ") {
+		t.Fatalf("stderr = %q, want EOF shutdown record", got)
 	}
-	if got := stderr.String(); !strings.Contains(got, "pipewisp: on-shutdown hook failed:") || !strings.Contains(got, "timed out") {
+	if !strings.Contains(got, "type=hook event=shutdown state=timeout ") {
+		t.Fatalf("stderr = %q, want shutdown hook timeout record", got)
+	}
+	if !strings.Contains(got, "pipewisp: on-shutdown hook failed:") || !strings.Contains(got, "timed out") {
 		t.Fatalf("stderr = %q, want shutdown timeout diagnostic", got)
 	}
 }
