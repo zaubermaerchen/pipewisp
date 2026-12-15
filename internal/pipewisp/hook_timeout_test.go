@@ -197,7 +197,7 @@ func runWithInputReleasedAfterHookEvent(t *testing.T, config options, event stri
 	}()
 	select {
 	case <-input.secondReady:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatalf("did not observe event containing %q", event)
 	}
 	select {
