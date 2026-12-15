@@ -69,7 +69,9 @@ func TestRunEventsFDInvalidDescriptorContinuesPipeline(t *testing.T) {
 	source := &writerToReader{data: append([]byte(nil), input...)}
 	var output, diagnostics bytes.Buffer
 
-	invalidFD := strconv.Itoa(int(^uint(0) >> 1))
+	// The largest accepted number passes parsing, so this exercises the
+	// descriptor validation, not the range check.
+	invalidFD := "2147483647"
 	if status := Run([]string{"--events-fd", invalidFD}, source, &output, &diagnostics); status != 2 {
 		t.Fatalf("Run() status = %d, want 2; diagnostics = %q", status, diagnostics.String())
 	}

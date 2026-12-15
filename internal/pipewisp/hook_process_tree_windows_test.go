@@ -43,6 +43,9 @@ func TestMain(m *testing.M) {
 	case "grandchild":
 		hookProcessTreeGrandchild()
 		return
+	case eventWriteHookMode:
+		eventWriteHook()
+		return
 	default:
 		os.Exit(m.Run())
 	}

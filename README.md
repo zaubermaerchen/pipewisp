@@ -161,7 +161,7 @@ of the same names:
 
 ### Event stream
 
-`--events-fd FD` (FD 3 or higher) writes one JSONL record per lifecycle
+`--events-fd FD` (decimal digits only, 3 to 2147483647) writes one JSONL record per lifecycle
 transition (`event` and an RFC3339Nano `timestamp`), plus a `side-effect` record
 for each configured hook, to a descriptor you own:
 
@@ -178,10 +178,12 @@ warning on stderr while the stream and hooks continue. Consequently:
   has `O_NONBLOCK`; on Windows it must be a writable pipe handle in
   `PIPE_NOWAIT` mode. Pipewisp checks this at startup and exits with status `2`
   otherwise. Keep that mode and drain the reader while pipewisp runs.
-- Pipewisp never changes the descriptor's mode or flags. It duplicates the
-  descriptor for its own use and keeps the duplicate out of hooks. The original
-  descriptor number is not marked close-on-exec by pipewisp, so on Unix a hook
-  can inherit it if the caller left it inheritable.
+- Pipewisp never changes the descriptor's mode (`O_NONBLOCK`, `PIPE_NOWAIT`). It
+  duplicates the descriptor for its own use. Hooks inherit neither the
+  duplicate nor your descriptor: on Unix pipewisp sets close-on-exec on both.
+  That flag is per process, so the descriptor in your own process is unaffected
+  and stays inheritable there; on Windows hooks receive only the standard
+  handles.
 - A short write can leave an incomplete final record. Readers must discard a
   last line that does not end in a newline.
 - Records carry no shutdown reason; use `--verbose` or `PIPEWISP_REASON` for it.

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -256,5 +257,80 @@ func TestWindowsEventEmitterDisablesAfterModeChange(t *testing.T) {
 	}
 	if got := windowsEventPipeMode(t, borrowed); got&windows.PIPE_NOWAIT != 0 {
 		t.Fatal("borrowed mode changed")
+	}
+}
+
+const (
+	eventWriteHookMode      = "events-write"
+	eventWriteHookHandleEnv = "PIPEWISP_TEST_EVENT_HANDLE"
+	eventWriteHookResultEnv = "PIPEWISP_TEST_EVENT_RESULT"
+)
+
+// eventWriteHook runs as the hook process: it tries to write to the numeric
+// value of the caller's event handle and records whether the write succeeded.
+func eventWriteHook() {
+	value, err := strconv.ParseUint(os.Getenv(eventWriteHookHandleEnv), 10, 64)
+	if err != nil {
+		panic(err)
+	}
+	var written uint32
+	result := "written"
+	if err := windows.WriteFile(windows.Handle(value), []byte("HOOK-WROTE-EVENT\n"), &written, nil); err != nil {
+		result = "failed: " + err.Error()
+	}
+	if err := os.WriteFile(os.Getenv(eventWriteHookResultEnv), []byte(result), 0o600); err != nil {
+		panic(err)
+	}
+}
+
+// TestHookCannotWriteToEventDestination covers SPEC §7.3 (Q-4). The caller's
+// handle is made inheritable on purpose; hooks start with an explicit handle
+// list, so the hook must still be unable to reach the destination, and the
+// borrowed handle's inheritance flag must stay as the caller set it.
+func TestHookCannotWriteToEventDestination(t *testing.T) {
+	readEvents, writeEvents := newObservationPipe(t)
+	defer readEvents.Close()
+	defer writeEvents.Close()
+	original := windows.Handle(testEventFD(t, writeEvents))
+	if err := windows.SetHandleInformation(original, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		t.Fatal(err)
+	}
+	result := filepath.Join(t.TempDir(), "write-result")
+	t.Setenv(eventWriteHookHandleEnv, strconv.FormatUint(uint64(original), 10))
+	t.Setenv(eventWriteHookResultEnv, result)
+	command := windowsHookProcessTreeCommand(t, eventWriteHookMode)
+
+	var output, diagnostics bytes.Buffer
+	args := []string{"--events-fd", strconv.FormatUint(uint64(original), 10), "--on-ready", command}
+	if got := Run(args, strings.NewReader(""), &output, &diagnostics); got != 0 {
+		t.Fatalf("Run() = %d, want 0; diagnostics = %q", got, diagnostics.String())
+	}
+	contents, err := os.ReadFile(result)
+	if err != nil {
+		t.Fatalf("hook did not run: %v", err)
+	}
+	t.Logf("hook write result: %s", contents)
+
+	flags, err := windowsEventHandleFlags(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags&windows.HANDLE_FLAG_INHERIT == 0 {
+		t.Fatalf("borrowed event handle lost inheritance: flags %#x", flags)
+	}
+	// With the caller's end closed, the reader sees EOF only if no hook kept
+	// the destination open.
+	if err := writeEvents.Close(); err != nil {
+		t.Fatal(err)
+	}
+	received, err := io.ReadAll(readEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(received, []byte("HOOK-WROTE-EVENT")) {
+		t.Fatalf("event destination received hook output: %q", received)
+	}
+	if !bytes.Contains(received, []byte(`"event":"ready"`)) {
+		t.Fatalf("event destination = %q, want pipewisp's own ready record", received)
 	}
 }

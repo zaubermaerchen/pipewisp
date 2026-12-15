@@ -103,10 +103,7 @@ func TestCLISeparateLeadingDashContract(t *testing.T) {
 								want = option.Name + " must be greater than zero"
 							}
 						case "fd":
-							want = fmt.Sprintf("invalid file descriptor for --events-fd: strconv.Atoi: parsing %q: invalid syntax", value)
-							if value == "-1" {
-								want = "--events-fd must be at least 3"
-							}
+							want = eventsFDRangeMessage
 						}
 					}
 					if want == "" {
