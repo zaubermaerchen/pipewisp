@@ -1,4 +1,4 @@
 interface:
   display_name: "Issue Delivery"
-  short_description: "Assess and deliver issues with human approval gates"
-  default_prompt: "Use $issue-delivery to assess and deliver this issue without crossing human approval gates."
+  short_description: "Deliver the requested issue outcome and verify it"
+  default_prompt: "Use $issue-delivery to identify the issue’s goal, deliver the requested milestone, and verify each acceptance criterion. Correct in-scope failures and report any remaining gaps."
