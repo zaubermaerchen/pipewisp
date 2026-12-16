@@ -180,19 +180,22 @@ func TestAsyncHookRetainedChildTimeoutReportsTimeout(t *testing.T) {
 	t.Setenv(hookProcessTreeCompletedEnv, completed)
 	t.Setenv(hookProcessTreeGateEnv, gate)
 	t.Setenv(hookProcessTreeSleepEnv, "5s")
-	if err := os.WriteFile(gate, []byte("release"), 0600); err != nil {
-		t.Fatalf("WriteFile(%q) error = %v", gate, err)
-	}
 	events := make(chan string, 16)
 	var diagnostics bytes.Buffer
 	reporter := newVerboseReporter(io.MultiWriter(&diagnostics, &eventChannelWriter{label: "diagnostics", events: events}), true)
 	manager := newAsyncHookManager(reporter)
-	manager.start("on-idle", windowsHookProcessTreeCommand(t, "root"), hookContext{event: "idle"}, 500*time.Millisecond)
+	defer manager.stopAndWait()
+	manager.start("on-idle", windowsHookProcessTreeCommand(t, "root")+" >NUL 2>NUL", hookContext{event: "idle"}, time.Hour)
+	hook := onlyAsyncHook(t, manager)
+	rootHandle := openAsyncHookRoot(t, hook)
 	waitForWindowsHookProcessMarker(t, child, nil, nil)
 	waitForWindowsHookProcessMarker(t, grandchild, nil, nil)
 	grandchildHandle := openWindowsHookProcess(t, readWindowsHookPID(t, grandchild))
-	// The gate is released before start, so the root may already be reaped when
-	// its marker is observed; only the retained grandchild needs a live handle.
+	if err := os.WriteFile(gate, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForWindowsHookProcessExit(t, rootHandle, "root")
+	expireAsyncHookTimeout(hook)
 	waitForEvent(t, events, "type=hook event=idle state=timeout")
 	manager.stopAndWait()
 	waitForWindowsHookProcessExit(t, grandchildHandle, "grandchild")
@@ -247,6 +250,8 @@ func TestAsyncHookTimeoutReportsNaturalDirectFailureSeparately(t *testing.T) {
 	grandchild := filepath.Join(directory, "grandchild.started")
 	rootExited := filepath.Join(directory, "root.exited")
 	completed := filepath.Join(directory, "completed")
+	gate := filepath.Join(directory, "release")
+	t.Setenv(hookProcessTreeGateEnv, gate)
 	t.Setenv(hookProcessTreeChildEnv, child)
 	t.Setenv(hookProcessTreeGrandchildEnv, grandchild)
 	t.Setenv(hookProcessTreeCompletedEnv, completed)
@@ -257,12 +262,20 @@ func TestAsyncHookTimeoutReportsNaturalDirectFailureSeparately(t *testing.T) {
 	var diagnostics bytes.Buffer
 	reporter := newVerboseReporter(io.MultiWriter(&diagnostics, &eventChannelWriter{label: "diagnostics", events: events}), true)
 	manager := newAsyncHookManager(reporter)
-	manager.start("on-idle", windowsHookProcessTreeCommand(t, "root-failure"), hookContext{event: "idle"}, 50*time.Millisecond)
+	defer manager.stopAndWait()
+	manager.start("on-idle", windowsHookProcessTreeCommand(t, "root-failure"), hookContext{event: "idle"}, time.Hour)
+	hook := onlyAsyncHook(t, manager)
+	rootHandle := openAsyncHookRoot(t, hook)
 	waitForWindowsHookProcessMarker(t, child, nil, nil)
 	waitForWindowsHookProcessMarker(t, grandchild, nil, nil)
 	waitForWindowsHookProcessMarker(t, rootExited, nil, nil)
 	grandchildHandle := openWindowsHookProcess(t, readWindowsHookPID(t, grandchild))
-	// The timeout fires while WaitDelay still retains the natural root result.
+	if err := os.WriteFile(gate, []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForWindowsHookProcessExit(t, rootHandle, "root")
+	// Expire after the root exits so cleanup preserves its natural failure.
+	expireAsyncHookTimeout(hook)
 	waitForEvent(t, events, "type=hook event=idle state=timeout")
 	manager.stopAndWait()
 	waitForWindowsHookProcessExit(t, grandchildHandle, "grandchild")
@@ -422,7 +435,7 @@ func windowsHookProcessTreeCommand(t *testing.T, mode string) string {
 }
 
 func hookProcessTreeChild() {
-	if err := os.WriteFile(os.Getenv(hookProcessTreeChildEnv), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+	if err := writeWindowsHookPID(os.Getenv(hookProcessTreeChildEnv)); err != nil {
 		os.Exit(1)
 	}
 	grandchild := exec.Command(os.Args[0])
@@ -435,7 +448,7 @@ func hookProcessTreeChild() {
 }
 
 func hookProcessTreeRoot() {
-	if err := os.WriteFile(os.Getenv(hookProcessTreeChildEnv), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+	if err := writeWindowsHookPID(os.Getenv(hookProcessTreeChildEnv)); err != nil {
 		os.Exit(1)
 	}
 	grandchild := exec.Command(os.Args[0])
@@ -454,7 +467,7 @@ func hookProcessTreeRoot() {
 }
 
 func hookProcessTreeRootFailure() {
-	if err := os.WriteFile(os.Getenv(hookProcessTreeChildEnv), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+	if err := writeWindowsHookPID(os.Getenv(hookProcessTreeChildEnv)); err != nil {
 		os.Exit(1)
 	}
 	grandchild := exec.Command(os.Args[0])
@@ -466,6 +479,14 @@ func hookProcessTreeRootFailure() {
 	}
 	if err := os.WriteFile(os.Getenv(hookProcessTreeRootExitedEnv), []byte("done"), 0600); err != nil {
 		os.Exit(1)
+	}
+	if gate := os.Getenv(hookProcessTreeGateEnv); gate != "" {
+		for {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 	os.Exit(7)
 }
@@ -496,7 +517,7 @@ func hookProcessTreeEnvironment(mode, grandchild, completed, sleep string) []str
 }
 
 func hookProcessTreeGrandchild() {
-	if err := os.WriteFile(os.Getenv(hookProcessTreeGrandchildEnv), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+	if err := writeWindowsHookPID(os.Getenv(hookProcessTreeGrandchildEnv)); err != nil {
 		os.Exit(1)
 	}
 	duration := 2 * time.Second
@@ -512,6 +533,20 @@ func hookProcessTreeGrandchild() {
 }
 
 const windowsWaitTimeout = 0x00000102
+
+func openAsyncHookRoot(t *testing.T, hook *asyncHook) windows.Handle {
+	t.Helper()
+	return openWindowsHookProcess(t, uint32(hook.execution.hook.Process.Pid))
+}
+
+func writeWindowsHookPID(path string) error {
+	// Readers can observe the path as soon as it appears.
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
 
 func readWindowsHookPID(t *testing.T, path string) uint32 {
 	t.Helper()

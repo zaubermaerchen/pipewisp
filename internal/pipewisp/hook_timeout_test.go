@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -46,38 +47,26 @@ func TestHookTimeoutStopsProcessAndReportsFailure(t *testing.T) {
 
 func TestHookTimeoutWindowIsIndependentForEachInvocation(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("gatedReader test uses Unix shell marker commands")
+		t.Skip("fractional sleep uses POSIX shell commands")
 	}
 
-	directory := t.TempDir()
-	idleMarker := filepath.Join(directory, "idle")
-	resumeMarker := filepath.Join(directory, "resume")
-	input := &gatedReader{first: []byte("a"), second: []byte("b"), secondReady: make(chan struct{})}
 	config := options{
+		verbose:        true,
 		idle:           5 * time.Millisecond,
 		idleSet:        true,
-		onIdle:         hookSleepCommand(30*time.Millisecond) + hookMarkerCommand(idleMarker),
+		onIdle:         "sleep 0.3",
 		onIdleSet:      true,
-		onResume:       hookSleepCommand(30*time.Millisecond) + hookMarkerCommand(resumeMarker),
+		onResume:       "sleep 0.3",
 		onResumeSet:    true,
-		hookTimeout:    50 * time.Millisecond,
+		hookTimeout:    500 * time.Millisecond,
 		hookTimeoutSet: true,
 	}
-	var diagnostics bytes.Buffer
-	done := make(chan int, 1)
-	go func() { done <- runWithOptions(config, input, io.Discard, &diagnostics) }()
-	waitForHookFile(t, idleMarker)
-	input.releaseSecond()
-	select {
-	case status := <-done:
-		if status != 0 {
-			t.Fatalf("runWithOptions() exit code = %d, want 0; diagnostics = %q", status, diagnostics.String())
-		}
-	case <-time.After(time.Second):
-		t.Fatal("runWithOptions() did not finish")
+	status, _, diagnostics := runWithInputReleasedAfterHookEvent(t, config, "type=hook event=idle state=exit exit_code=0 ")
+	if status != 0 {
+		t.Fatalf("runWithOptions() exit code = %d, want 0; diagnostics = %q", status, diagnostics)
 	}
-	if _, err := os.Stat(resumeMarker); err != nil {
-		t.Fatalf("resume marker error = %v, want second hook to complete", err)
+	if !strings.Contains(diagnostics, "type=hook event=resume state=exit exit_code=0 ") {
+		t.Fatalf("diagnostics = %q, want successful resume hook", diagnostics)
 	}
 }
 
@@ -105,38 +94,26 @@ func TestFirstDataHookTimeoutPreservesFirstChunkAndRunsShutdown(t *testing.T) {
 }
 
 func TestIdleHookTimeoutContinuesCopyAndRunsShutdown(t *testing.T) {
-	directory := t.TempDir()
-	marker := filepath.Join(directory, "idle")
-	input := &gatedReader{first: []byte("a"), second: []byte("b"), secondReady: make(chan struct{})}
 	config := options{
+		verbose:        true,
 		idle:           5 * time.Millisecond,
 		idleSet:        true,
-		onIdle:         hookStartMarkerCommand(marker) + hookSleepCommand(time.Second),
+		onIdle:         hookSleepCommand(10 * time.Second),
 		onIdleSet:      true,
-		onShutdown:     hookOutputCommand("shutdown"),
+		onShutdown:     hookOutputCommand("shutdown-output"),
 		onShutdownSet:  true,
-		hookTimeout:    20 * time.Millisecond,
+		hookTimeout:    500 * time.Millisecond,
 		hookTimeoutSet: true,
 	}
-	var output bytes.Buffer
-	var diagnostics bytes.Buffer
-	done := make(chan int, 1)
-	go func() { done <- runWithOptions(config, input, &output, &diagnostics) }()
-	waitForHookFile(t, marker)
-	input.releaseSecond()
-	select {
-	case status := <-done:
-		if status != 1 {
-			t.Fatalf("runWithOptions() exit code = %d, want 1; diagnostics = %q", status, diagnostics.String())
-		}
-	case <-time.After(time.Second):
-		t.Fatal("runWithOptions() did not finish")
+	status, output, diagnostics := runWithInputReleasedAfterHookEvent(t, config, "type=hook event=idle state=timeout ")
+	if status != 1 {
+		t.Fatalf("runWithOptions() exit code = %d, want 1; diagnostics = %q", status, diagnostics)
 	}
-	if got, want := output.String(), "ab"; got != want {
+	if got, want := output, "ab"; got != want {
 		t.Fatalf("output = %q, want %q", got, want)
 	}
-	if got := diagnostics.String(); !strings.Contains(got, "on-idle hook failed") || !strings.Contains(got, "timed out") || !strings.Contains(got, "shutdown") {
-		t.Fatalf("diagnostics = %q, want idle timeout and shutdown output", got)
+	if !strings.Contains(diagnostics, "on-idle hook failed") || !strings.Contains(diagnostics, "timed out") || !strings.Contains(diagnostics, "shutdown-output") {
+		t.Fatalf("diagnostics = %q, want idle timeout and shutdown output", diagnostics)
 	}
 }
 
@@ -190,6 +167,45 @@ func TestHookReturnsAfterShellExitWhenDescendantKeepsOutputOpen(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed >= time.Second {
 		t.Fatalf("runWithOptions() took %s, want direct shell completion without descendant drain", elapsed)
+	}
+}
+
+func runWithInputReleasedAfterHookEvent(t *testing.T, config options, event string) (int, string, string) {
+	t.Helper()
+	input := &gatedReader{first: []byte("a"), second: []byte("b"), secondReady: make(chan struct{})}
+	release := sync.OnceFunc(input.releaseSecond)
+	var output, diagnostics bytes.Buffer
+	diagnosticWriter := writerFunc(func(p []byte) (int, error) {
+		n, err := diagnostics.Write(p)
+		if strings.Contains(string(p), event) {
+			release()
+		}
+		return n, err
+	})
+	done := make(chan int, 1)
+	go func() {
+		defer close(done)
+		done <- runWithOptions(config, input, &output, diagnosticWriter)
+	}()
+	defer func() {
+		release()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("runWithOptions() did not finish during cleanup")
+		}
+	}()
+	select {
+	case <-input.secondReady:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("did not observe event containing %q", event)
+	}
+	select {
+	case status := <-done:
+		return status, output.String(), diagnostics.String()
+	case <-time.After(time.Second):
+		t.Fatal("runWithOptions() did not finish")
+		return 0, "", ""
 	}
 }
 
