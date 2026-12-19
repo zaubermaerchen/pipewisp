@@ -26,23 +26,34 @@ if printf '%s' "$input" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*t
 	case $count in '' | *[!0-9]*) count=0 ;; esac
 fi
 
-# Compare with the merge base so that committed work is checked too.
-base=$(git merge-base HEAD origin/main 2>/dev/null) || base=HEAD
-set -- '*.go' go.mod go.sum scripts/check.sh
-changes=$(
-	git diff --no-ext-diff --no-textconv --binary "$base" -- "$@"
-	git ls-files --others --exclude-standard -- "$@" | while IFS= read -r file; do
-		printf 'untracked %s %s\n' "$file" "$(git hash-object -- "$file")"
-	done
-)
-[ -n "$changes" ] || exit 0
+# Print what distinguishes this checkout from the base. Paths stay NUL-separated
+# because Git quotes unusual names otherwise.
+snapshot() {
+	git diff --no-ext-diff --no-textconv --binary "$base" -- "$@" &&
+		git ls-files -z --others --exclude-standard -- "$@" >"$tmp/untracked" &&
+		xargs -0 git hash-object --no-filters -- <"$tmp/untracked" &&
+		cat "$tmp/untracked"
+}
+
+# Compare with the merge base so that committed work is checked too. If any step
+# fails, leave state empty: the checks then run without skipping or caching.
+state=
+if tmp=$(mktemp -d); then
+	trap 'rm -rf "$tmp"' EXIT
+	if base=$(git merge-base HEAD origin/main 2>/dev/null) &&
+		snapshot '*.go' go.mod go.sum scripts/check.sh >"$tmp/snapshot" 2>/dev/null; then
+		[ -s "$tmp/snapshot" ] || exit 0
+		state=$(git hash-object --no-filters -- "$tmp/snapshot") && state="$base $state" || state=
+	fi
+fi
 
 # Skip content that already passed, for example after a commit or a question.
-state=$(printf '%s\n' "$base" "$changes" | git hash-object --stdin)
-[ "$state" != "$(cat "$passed" 2>/dev/null)" ] || exit 0
+if [ -n "$state" ] && [ "$state" = "$(cat "$passed" 2>/dev/null)" ]; then
+	exit 0
+fi
 
 if scripts/check.sh >"$log" 2>&1; then
-	printf '%s\n' "$state" >"$passed"
+	[ -z "$state" ] || printf '%s\n' "$state" >"$passed"
 	exit 0
 fi
 
