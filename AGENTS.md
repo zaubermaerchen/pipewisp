@@ -21,4 +21,4 @@
 
 ## エージェント設定
 
-仕事の進め方などの共通の指示、サブエージェントの役割、スキルは [sbx-kits](https://github.com/zaubermaerchen/sbx-kits) の `agent-config` で管理する。このリポジトリには複製を置かず、pipewisp だけの決まりをこのファイルに、レビューで重視する点を `REVIEW.md` に書く。
+仕事の進め方などの共通の指示、サブエージェントの役割、スキル、終了時の hook の本体は [sbx-kits](https://github.com/zaubermaerchen/sbx-kits) の `agent-config` で管理する。このリポジトリには複製を置かず、pipewisp だけの決まりをこのファイルに、レビューで重視する点を `REVIEW.md` に書く。
