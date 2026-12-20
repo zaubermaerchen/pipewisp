@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel)/scripts/agent-stop-hook.sh\"",
+            "command": "command -v agent-stop-hook >/dev/null || exit 0; agent-stop-hook '*.go' go.mod go.sum",
             "timeout": 300
           }
         ]
