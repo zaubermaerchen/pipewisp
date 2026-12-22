@@ -35,6 +35,14 @@ func TestParseArgs(t *testing.T) {
 			want: options{onReady: "prepare", onReadySet: true, onFirstData: "observe", onFirstDataSet: true, onShutdown: "cleanup", onShutdownSet: true},
 		},
 		{
+			name: "preserve spaces and embedded equals in hook commands",
+			args: []string{"--on-ready=  A=x=y prepare  ", "--on-shutdown", "  B=z cleanup  "},
+			want: options{
+				onReady: "  A=x=y prepare  ", onReadySet: true,
+				onShutdown: "  B=z cleanup  ", onShutdownSet: true,
+			},
+		},
+		{
 			name: "hook timeout separated",
 			args: []string{"--hook-timeout", "250ms"},
 			want: options{hookTimeout: 250 * time.Millisecond, hookTimeoutSet: true},
@@ -126,6 +134,16 @@ func TestParseRejectsInvalidArguments(t *testing.T) {
 		args    []string
 		message string
 	}{
+		{
+			name:    "duplicate before missing command",
+			args:    []string{"--on-ready=first", "--on-ready"},
+			message: "--on-ready specified more than once",
+		},
+		{
+			name:    "conflict before empty command",
+			args:    []string{"--idle=1s", "--on-idle", "first", "--on-idle.async="},
+			message: "--on-idle and --on-idle.async are mutually exclusive",
+		},
 		{
 			name:    "duplicate on separated",
 			args:    []string{"--on-ready", "first", "--on-ready", "second"},
