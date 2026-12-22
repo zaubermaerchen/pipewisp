@@ -57,270 +57,41 @@ func parseArgs(args []string) (options, bool, error) {
 	var opts options
 
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--describe":
+		switch token := args[i]; token {
+		case "--describe":
 			if len(args) != 1 {
 				return options{}, false, fmt.Errorf("--describe cannot be combined with other arguments")
 			}
 			return options{showDescription: true}, false, nil
-		case arg == "--version":
+		case "--version":
 			if len(args) != 1 {
 				return options{}, false, fmt.Errorf("--version cannot be combined with other arguments")
 			}
 			return options{showVersion: true}, false, nil
-		case arg == "--dry-run":
+		case "--dry-run":
 			if opts.dryRun {
 				return options{}, false, fmt.Errorf("--dry-run specified more than once")
 			}
 			opts.dryRun = true
-		case arg == "--verbose":
+		case "--verbose":
 			if opts.verbose {
 				return options{}, false, fmt.Errorf("--verbose specified more than once")
 			}
 			opts.verbose = true
-		case arg == "--name":
-			if opts.nameSet {
-				return options{}, false, fmt.Errorf("--name specified more than once")
-			}
-			value, next, err := parseSeparateName(args, i)
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.name, opts.nameSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--name="):
-			if opts.nameSet {
-				return options{}, false, fmt.Errorf("--name specified more than once")
-			}
-			value, err := validateName(arg[len("--name="):])
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.name, opts.nameSet = value, true
-		case arg == "--events-fd":
-			if opts.eventsFDSet {
-				return options{}, false, fmt.Errorf("--events-fd specified more than once")
-			}
-			value, next, err := parseSeparateEventsFD(args, i)
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.eventsFD, opts.eventsFDSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--events-fd="):
-			if opts.eventsFDSet {
-				return options{}, false, fmt.Errorf("--events-fd specified more than once")
-			}
-			value, err := parseEventsFD(arg[len("--events-fd="):])
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.eventsFD, opts.eventsFDSet = value, true
-		case arg == "--on-ready":
-			if opts.onReadySet {
-				return options{}, false, fmt.Errorf("--on-ready specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-ready")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onReady, opts.onReadySet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-ready="):
-			if opts.onReadySet {
-				return options{}, false, fmt.Errorf("--on-ready specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-ready="):], "--on-ready")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onReady, opts.onReadySet = value, true
-		case arg == "--on-first-data":
-			if opts.onFirstDataSet {
-				return options{}, false, fmt.Errorf("--on-first-data specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-first-data")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onFirstData, opts.onFirstDataSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-first-data="):
-			if opts.onFirstDataSet {
-				return options{}, false, fmt.Errorf("--on-first-data specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-first-data="):], "--on-first-data")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onFirstData, opts.onFirstDataSet = value, true
-		case arg == "--on-shutdown":
-			if opts.onShutdownSet {
-				return options{}, false, fmt.Errorf("--on-shutdown specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-shutdown")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onShutdown, opts.onShutdownSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-shutdown="):
-			if opts.onShutdownSet {
-				return options{}, false, fmt.Errorf("--on-shutdown specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-shutdown="):], "--on-shutdown")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onShutdown, opts.onShutdownSet = value, true
-		case arg == "--hook-timeout":
-			if opts.hookTimeoutSet {
-				return options{}, false, fmt.Errorf("--hook-timeout specified more than once")
-			}
-			value, next, err := parseSeparateDuration(args, i, "--hook-timeout")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.hookTimeout, opts.hookTimeoutSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--hook-timeout="):
-			if opts.hookTimeoutSet {
-				return options{}, false, fmt.Errorf("--hook-timeout specified more than once")
-			}
-			value, err := parseDuration(arg[len("--hook-timeout="):], "--hook-timeout")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.hookTimeout, opts.hookTimeoutSet = value, true
-		case arg == "--ignore-hook-errors":
+		case "--ignore-hook-errors":
 			if opts.ignoreHookErrors {
 				return options{}, false, fmt.Errorf("--ignore-hook-errors specified more than once")
 			}
 			opts.ignoreHookErrors = true
-		case arg == "--idle":
-			if opts.idleSet {
-				return options{}, false, fmt.Errorf("--idle specified more than once")
-			}
-			value, next, err := parseSeparateDuration(args, i, "--idle")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.idle, opts.idleSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--idle="):
-			if opts.idleSet {
-				return options{}, false, fmt.Errorf("--idle specified more than once")
-			}
-			value, err := parseDuration(arg[len("--idle="):], "--idle")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.idle, opts.idleSet = value, true
-		case arg == "--on-idle":
-			if opts.onIdleAsyncSet {
-				return options{}, false, fmt.Errorf("--on-idle and --on-idle.async are mutually exclusive")
-			}
-			if opts.onIdleSet {
-				return options{}, false, fmt.Errorf("--on-idle specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-idle")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onIdle, opts.onIdleSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-idle="):
-			if opts.onIdleAsyncSet {
-				return options{}, false, fmt.Errorf("--on-idle and --on-idle.async are mutually exclusive")
-			}
-			if opts.onIdleSet {
-				return options{}, false, fmt.Errorf("--on-idle specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-idle="):], "--on-idle")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onIdle, opts.onIdleSet = value, true
-		case arg == "--on-idle.async":
-			if opts.onIdleSet {
-				return options{}, false, fmt.Errorf("--on-idle and --on-idle.async are mutually exclusive")
-			}
-			if opts.onIdleAsyncSet {
-				return options{}, false, fmt.Errorf("--on-idle.async specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-idle.async")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onIdleAsync, opts.onIdleAsyncSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-idle.async="):
-			if opts.onIdleSet {
-				return options{}, false, fmt.Errorf("--on-idle and --on-idle.async are mutually exclusive")
-			}
-			if opts.onIdleAsyncSet {
-				return options{}, false, fmt.Errorf("--on-idle.async specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-idle.async="):], "--on-idle.async")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onIdleAsync, opts.onIdleAsyncSet = value, true
-		case arg == "--on-resume":
-			if opts.onResumeAsyncSet {
-				return options{}, false, fmt.Errorf("--on-resume and --on-resume.async are mutually exclusive")
-			}
-			if opts.onResumeSet {
-				return options{}, false, fmt.Errorf("--on-resume specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-resume")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onResume, opts.onResumeSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-resume="):
-			if opts.onResumeAsyncSet {
-				return options{}, false, fmt.Errorf("--on-resume and --on-resume.async are mutually exclusive")
-			}
-			if opts.onResumeSet {
-				return options{}, false, fmt.Errorf("--on-resume specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-resume="):], "--on-resume")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onResume, opts.onResumeSet = value, true
-		case arg == "--on-resume.async":
-			if opts.onResumeSet {
-				return options{}, false, fmt.Errorf("--on-resume and --on-resume.async are mutually exclusive")
-			}
-			if opts.onResumeAsyncSet {
-				return options{}, false, fmt.Errorf("--on-resume.async specified more than once")
-			}
-			value, next, err := parseSeparateValue(args, i, "--on-resume.async")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onResumeAsync, opts.onResumeAsyncSet = value, true
-			i = next
-		case strings.HasPrefix(arg, "--on-resume.async="):
-			if opts.onResumeSet {
-				return options{}, false, fmt.Errorf("--on-resume and --on-resume.async are mutually exclusive")
-			}
-			if opts.onResumeAsyncSet {
-				return options{}, false, fmt.Errorf("--on-resume.async specified more than once")
-			}
-			value, err := validateCommand(arg[len("--on-resume.async="):], "--on-resume.async")
-			if err != nil {
-				return options{}, false, err
-			}
-			opts.onResumeAsync, opts.onResumeAsyncSet = value, true
-		case strings.HasPrefix(arg, "-"):
-			return options{}, false, fmt.Errorf("unknown option %s", arg)
 		default:
-			return options{}, false, fmt.Errorf("unexpected positional argument %s", arg)
+			name, value, inline := strings.Cut(token, "=")
+			arg := valueOption{token: token, name: name, value: value, inline: inline, following: args[i+1:]}
+			if err := opts.parseValueOption(arg); err != nil {
+				return options{}, false, err
+			}
+			if !inline {
+				i++
+			}
 		}
 	}
 
@@ -349,43 +120,115 @@ func parseArgs(args []string) (options, bool, error) {
 	return opts, false, nil
 }
 
-// Separate names and commands reject any leading dash to avoid consuming flags.
-// Durations and FDs reject only "--", so signed values reach their existing type
-// and domain checks. Equals forms bypass these lexical checks intentionally.
-func parseSeparateValue(args []string, optionIndex int, option string) (string, int, error) {
-	valueIndex := optionIndex + 1
-	if valueIndex >= len(args) || strings.HasPrefix(args[valueIndex], "-") {
-		return "", optionIndex, fmt.Errorf("missing value for %s", option)
-	}
-	value, err := validateCommand(args[valueIndex], option)
-	if err != nil {
-		return "", optionIndex, err
-	}
-	return value, valueIndex, nil
+type valueOption struct {
+	token     string
+	name      string
+	value     string
+	inline    bool
+	following []string
 }
 
-func parseSeparateName(args []string, optionIndex int) (string, int, error) {
-	valueIndex := optionIndex + 1
-	if valueIndex >= len(args) || strings.HasPrefix(args[valueIndex], "-") {
-		return "", optionIndex, fmt.Errorf("missing value for --name")
+func (opts *options) parseValueOption(arg valueOption) error {
+	switch arg.name {
+	case "--name":
+		value, err := arg.read(opts.nameSet, "-")
+		if err != nil {
+			return err
+		}
+		name, err := validateName(value)
+		if err != nil {
+			return err
+		}
+		opts.name, opts.nameSet = name, true
+	case "--events-fd":
+		value, err := arg.read(opts.eventsFDSet, "--")
+		if err != nil {
+			return err
+		}
+		fd, err := parseEventsFD(value)
+		if err != nil {
+			return err
+		}
+		opts.eventsFD, opts.eventsFDSet = fd, true
+	case "--idle":
+		return arg.setDuration(&opts.idle, &opts.idleSet)
+	case "--hook-timeout":
+		return arg.setDuration(&opts.hookTimeout, &opts.hookTimeoutSet)
+	case "--on-ready":
+		return arg.setCommand(&opts.onReady, &opts.onReadySet)
+	case "--on-first-data":
+		return arg.setCommand(&opts.onFirstData, &opts.onFirstDataSet)
+	case "--on-shutdown":
+		return arg.setCommand(&opts.onShutdown, &opts.onShutdownSet)
+	case "--on-idle":
+		if opts.onIdleAsyncSet {
+			return fmt.Errorf("--on-idle and --on-idle.async are mutually exclusive")
+		}
+		return arg.setCommand(&opts.onIdle, &opts.onIdleSet)
+	case "--on-idle.async":
+		if opts.onIdleSet {
+			return fmt.Errorf("--on-idle and --on-idle.async are mutually exclusive")
+		}
+		return arg.setCommand(&opts.onIdleAsync, &opts.onIdleAsyncSet)
+	case "--on-resume":
+		if opts.onResumeAsyncSet {
+			return fmt.Errorf("--on-resume and --on-resume.async are mutually exclusive")
+		}
+		return arg.setCommand(&opts.onResume, &opts.onResumeSet)
+	case "--on-resume.async":
+		if opts.onResumeSet {
+			return fmt.Errorf("--on-resume and --on-resume.async are mutually exclusive")
+		}
+		return arg.setCommand(&opts.onResumeAsync, &opts.onResumeAsyncSet)
+	default:
+		if strings.HasPrefix(arg.token, "-") {
+			return fmt.Errorf("unknown option %s", arg.token)
+		}
+		return fmt.Errorf("unexpected positional argument %s", arg.token)
 	}
-	value, err := validateName(args[valueIndex])
-	if err != nil {
-		return "", optionIndex, err
-	}
-	return value, valueIndex, nil
+	return nil
 }
 
-func parseSeparateEventsFD(args []string, optionIndex int) (int, int, error) {
-	valueIndex := optionIndex + 1
-	if valueIndex >= len(args) || strings.HasPrefix(args[valueIndex], "--") {
-		return 0, optionIndex, fmt.Errorf("missing value for --events-fd")
+// Check duplicates before reading the value. Separate names and commands reject
+// any leading dash to avoid consuming flags. Durations and FDs reject only
+// "--" so signed values reach their type and domain checks.
+func (arg valueOption) read(alreadySet bool, flagPrefix string) (string, error) {
+	if alreadySet {
+		return "", fmt.Errorf("%s specified more than once", arg.name)
 	}
-	value, err := parseEventsFD(args[valueIndex])
+	if arg.inline {
+		return arg.value, nil
+	}
+	if len(arg.following) == 0 || strings.HasPrefix(arg.following[0], flagPrefix) {
+		return "", fmt.Errorf("missing value for %s", arg.name)
+	}
+	return arg.following[0], nil
+}
+
+func (arg valueOption) setDuration(dst *time.Duration, set *bool) error {
+	value, err := arg.read(*set, "--")
 	if err != nil {
-		return 0, optionIndex, err
+		return err
 	}
-	return value, valueIndex, nil
+	duration, err := parseDuration(value, arg.name)
+	if err != nil {
+		return err
+	}
+	*dst, *set = duration, true
+	return nil
+}
+
+func (arg valueOption) setCommand(dst *string, set *bool) error {
+	value, err := arg.read(*set, "-")
+	if err != nil {
+		return err
+	}
+	command, err := validateCommand(value, arg.name)
+	if err != nil {
+		return err
+	}
+	*dst, *set = command, true
+	return nil
 }
 
 func parseEventsFD(value string) (int, error) {
@@ -407,21 +250,6 @@ func parseEventsFD(value string) (int, error) {
 		return 0, errors.New(message)
 	}
 	return int(fd), nil
-}
-
-func parseSeparateDuration(args []string, optionIndex int, option string) (time.Duration, int, error) {
-	valueIndex := optionIndex + 1
-	if valueIndex >= len(args) {
-		return 0, optionIndex, fmt.Errorf("missing value for %s", option)
-	}
-	if strings.HasPrefix(args[valueIndex], "--") {
-		return 0, optionIndex, fmt.Errorf("missing value for %s", option)
-	}
-	value, err := parseDuration(args[valueIndex], option)
-	if err != nil {
-		return 0, optionIndex, err
-	}
-	return value, valueIndex, nil
 }
 
 func parseDuration(value, option string) (time.Duration, error) {
