@@ -1,0 +1,3 @@
+# Opt in one boundary at a time. Unannotated declarations keep Go's package scope.
+defaults:
+  unexported: shared
