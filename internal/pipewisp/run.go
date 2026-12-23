@@ -127,120 +127,129 @@ func runWithOptionsSignal(opts options, in io.Reader, out io.Writer, diagnostics
 	defer stopSignals()
 
 	hooks := &hookRunner{opts: opts, diagnostics: diagnostics, tracker: tracker, events: state.events}
+	stream := streamRun{state: state, reporter: reporter, hooks: hooks, asyncHooks: asyncHooks}
 
-	var done completion
-	readyContext := state.snapshot("ready", "")
-	reporter.event(readyContext)
-	state.emit(readyContext.event)
-	if opts.onReadySet {
-		if err := hooks.run("on-ready", opts.onReady, readyContext); err != nil {
-			if sig := tracker.poll(); sig != nil {
-				// A signal is already recorded, typically the one that
-				// cancelled the hook. Cleanup proceeds as for any signal,
-				// with delivery still active so that a second signal can
-				// stop --on-shutdown.
-				done = completion{signal: sig}
-			} else {
-				// The hook failed on its own, which excludes shutdown (SPEC
-				// §6.7). Stop delivery before the last read, as the final
-				// decision of finishCompletionWithTracker does, so a signal
-				// still in flight decides only the exit.
-				if tracker.quiesce != nil {
-					tracker.quiesce()
-				}
-				if sig := tracker.poll(); sig != nil {
-					return signalExitCode(sig), sig
-				}
-				return 1, nil
-			}
+	readyErr := stream.ready()
+	if sig := tracker.poll(); sig != nil {
+		// Skip copying, but keep delivery active so a second signal can stop
+		// --on-shutdown.
+		return stream.shutdown(in, completion{signal: sig}, nil)
+	}
+	if readyErr != nil {
+		// A standalone ready failure excludes shutdown (SPEC §6.7). Drain
+		// delivery before the last read so a signal in flight decides the exit.
+		if tracker.quiesce != nil {
+			tracker.quiesce()
 		}
+		if sig := tracker.poll(); sig != nil {
+			return signalExitCode(sig), sig
+		}
+		return 1, nil
 	}
 
+	if opts.idleSet {
+		done := runIdleCopy(opts, in, countedOut, hooks, state, asyncHooks)
+		return stream.shutdown(in, done, nil)
+	}
+	done, firstData := stream.copyPlain(in, countedOut)
+	return stream.shutdown(in, done, firstData)
+}
+
+// streamRun holds the services shared by the ready, copy, and shutdown phases.
+type streamRun struct {
+	state      *lifecycleState
+	reporter   *verboseReporter
+	hooks      *hookRunner
+	asyncHooks *asyncHookManager
+}
+
+func (r *streamRun) recordEvent(context hookContext) {
+	r.reporter.event(context)
+	r.state.emit(context.event)
+}
+
+func (r *streamRun) ready() error {
+	context := r.state.snapshot("ready", "")
+	r.recordEvent(context)
+	if r.hooks.opts.onReadySet {
+		return r.hooks.run("on-ready", r.hooks.opts.onReady, context)
+	}
+	return nil
+}
+
+func (r *streamRun) copyPlain(in io.Reader, out io.Writer) (completion, *firstDataReader) {
+	hooks, state := r.hooks, r.state
+	opts := hooks.opts
 	var firstData *firstDataReader
-	if done.signal != nil {
-		// Readiness was interrupted; skip copying but still run cleanup.
-	} else if sig := tracker.poll(); sig != nil {
-		// Readiness completed under interruption; skip copying but still proceed to optional cleanup.
-		done = completion{signal: sig}
-	} else if opts.idleSet {
-		done = runIdleCopy(opts, in, countedOut, hooks, state, asyncHooks)
-	} else {
-		copyDone := make(chan error, 1)
-		input := in
-		if opts.onFirstDataSet || opts.verbose || state.events != nil {
-			firstData = &firstDataReader{
-				reader:   in,
-				finished: make(chan struct{}),
-				hook: func(context hookContext) error {
-					if !opts.onFirstDataSet {
-						return nil
-					}
-					context = hookContextForInvocation(state, "first-data", context, opts.verbose)
-					return hooks.run("on-first-data", opts.onFirstData, context)
-				},
-			}
-			if opts.verbose || state.events != nil {
-				firstData.event = func() hookContext {
-					context := state.snapshot("first-data", "")
-					if opts.verbose {
-						reporter.event(context)
-					}
-					if state.events != nil {
-						state.emit(context.event)
-					}
-					return context
+	copyDone := make(chan error, 1)
+	input := in
+	if opts.onFirstDataSet || opts.verbose || state.events != nil {
+		firstData = &firstDataReader{
+			reader:   in,
+			finished: make(chan struct{}),
+			hook: func(context hookContext) error {
+				if !opts.onFirstDataSet {
+					return nil
 				}
-			}
-			input = firstData
+				context = hookContextForInvocation(state, "first-data", context, opts.verbose)
+				return hooks.run("on-first-data", opts.onFirstData, context)
+			},
 		}
-		go func() {
-			// Track write errors on the side instead of wrapping the source, so
-			// an unobserved copy keeps the source's own WriterTo fast path.
-			sink := &outputWriter{Writer: countedOut}
-			_, err := io.Copy(sink, input)
-			copyDone <- sink.copyError(err)
-		}()
-		done = tracker.waitForCopy(copyDone)
+		if opts.verbose || state.events != nil {
+			firstData.event = func() hookContext {
+				context := state.snapshot("first-data", "")
+				r.recordEvent(context)
+				return context
+			}
+		}
+		input = firstData
 	}
+	go func() {
+		// Track write errors on the side instead of wrapping the source, so
+		// an unobserved copy keeps the source's own WriterTo fast path.
+		sink := &outputWriter{Writer: out}
+		_, err := io.Copy(sink, input)
+		copyDone <- sink.copyError(err)
+	}()
+	return hooks.tracker.waitForCopy(copyDone), firstData
+}
 
+// firstData is nil unless copyPlain installed a reader to observe first data.
+func (r *streamRun) shutdown(in io.Reader, done completion, firstData *firstDataReader) (int, os.Signal) {
 	// Completion has now selected the lifecycle event and reason. Freeze the
 	// public cleanup context before diagnostics, signal cancellation, or hook
 	// coordination can add time or allow more writes to finish.
-	shutdownContext := snapshotShutdownContext(state, done)
+	shutdownContext := snapshotShutdownContext(r.state, done)
 	if done.signal != nil {
-		if firstData != nil {
-			if firstData.cancel() {
-				// A signal can interrupt the wait while the first-data hook is
-				// running. Wait for that hook so cleanup never overlaps it.
-				<-firstData.finished
-			}
+		if firstData != nil && firstData.cancel() {
+			// A signal can interrupt the wait while the first-data hook is
+			// running. Wait for that hook so cleanup never overlaps it.
+			<-firstData.finished
 		}
 		closeInput(in)
 	}
-	asyncHooks.stopAndWait()
+	r.asyncHooks.stopAndWait()
 	// Keep the snapshot above at the completion-selection point, but defer its
 	// record until an in-flight first-data hook has finished writing its own
 	// terminal and failure diagnostics. This preserves lifecycle output order
 	// without changing the context observed by the shutdown hook.
-	if opts.verbose {
-		reporter.event(shutdownContext)
-	}
-	state.emit(shutdownContext.event)
+	r.recordEvent(shutdownContext)
 	if firstData != nil {
 		done.firstDataHookFailed = firstData.hookFailed()
 	}
 
+	hooks := r.hooks
 	var runShutdown func() error
-	if opts.onShutdownSet {
+	if hooks.opts.onShutdownSet {
 		runShutdown = func() error {
-			return hooks.run("on-shutdown", opts.onShutdown, shutdownContext)
+			return hooks.run("on-shutdown", hooks.opts.onShutdown, shutdownContext)
 		}
 	}
-	status := finishCompletionWithTracker(done, runShutdown, diagnostics, tracker)
+	status := finishCompletionWithTracker(done, runShutdown, hooks.diagnostics, hooks.tracker)
 	// finishCompletionWithTracker stopped signal delivery and drained it
 	// before its final decision, so a signal that arrived during cleanup is
 	// included and decides the final status (Q-12).
-	if sig := tracker.firstSignal(); sig != nil {
+	if sig := hooks.tracker.firstSignal(); sig != nil {
 		return status, sig
 	}
 	return status, done.signal
