@@ -214,6 +214,7 @@ func (r *streamRun) copyPlain(in io.Reader, out io.Writer) (completion, *firstDa
 	return hooks.tracker.waitForCopy(copyDone), firstData
 }
 
+// firstData is nil unless copyPlain installed a reader to observe first data.
 func (r *streamRun) shutdown(in io.Reader, done completion, firstData *firstDataReader) (int, os.Signal) {
 	// Completion has now selected the lifecycle event and reason. Freeze the
 	// public cleanup context before diagnostics, signal cancellation, or hook
