@@ -9,9 +9,11 @@ import (
 )
 
 type lifecycleState struct {
+	//declscope:shared(test)
 	started time.Time
-	bytes   atomic.Int64
-	events  *eventEmitter
+	//declscope:shared(test)
+	bytes  atomic.Int64
+	events *eventEmitter
 }
 
 func newLifecycleState() *lifecycleState {
