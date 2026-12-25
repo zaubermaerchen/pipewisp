@@ -17,7 +17,8 @@
 
 - Go のビルドタグはファイル先頭に置き、各ファイルの責務は `package` 宣言の直後に短く記す。パッケージ全体の説明は宣言の直前に置く。並行処理や OS 固有の処理など、意図が読み取りにくい箇所では、その処理が必要な理由を説明する。
 - 差分は `git diff --check` で確認する。Go の変更は `scripts/check.sh`、並行処理には `go test -race ./...` も使う。Go の変更があるブランチでは、終了時に hook も `scripts/check.sh` を実行する。OS 固有の変更は対象環境でテストするかクロスコンパイルし、実行の有無を区別する。
-- declscope は保護したい宣言にだけ指定する。`lifecycleState` の開始時刻と出力済みバイト数には他の本番ファイルから直接アクセスしない。経過時間とバイト数は `snapshot` で取得し、出力は `writer` を通す。`//declscope:shared(test)` で同じパッケージのテストからの直接参照を許可している。
+- declscope は宣言単位またはファイル単位で指定する。`cli.go` は `private`、`idle_copy.go` は `shared(test)` をファイルの既定とし、他の本番ファイルから使う入口だけに `//declscope:shared` を付ける。
+- `lifecycleState` の開始時刻と出力済みバイト数には他の本番ファイルから直接アクセスしない。経過時間とバイト数は `snapshot` で取得し、出力は `writer` を通す。`//declscope:shared(test)` で同じパッケージのテストからの直接参照を許可している。
 - PR の検証では最新コミットの CI（Quality、Declaration boundaries、Ubuntu・macOS・Windows の Test、Race）を確認する。未実行・保留・失敗は成功に含めない。
 
 ## エージェント設定
