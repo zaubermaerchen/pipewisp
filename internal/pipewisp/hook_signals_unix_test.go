@@ -32,7 +32,7 @@ func TestSubprocessSignalDuringReadySkipsCopy(t *testing.T) {
 			ready := filepath.Join(directory, "ready.started")
 			done := filepath.Join(directory, "ready.done")
 			shutdownMarker := filepath.Join(directory, "shutdown.marker")
-			onCommand := "printf started > " + unixQuote(ready) + "; sleep 1; printf done > " + unixQuote(done)
+			onCommand := "printf started > " + unixQuote(ready) + "; sleep 1" + hookMarkerCommand(done)
 			shutdownCommand := "printf x >> " + unixQuote(shutdownMarker)
 
 			cmd := exec.Command(binary, "--hook-timeout", "5s", "--on-ready", onCommand, "--on-shutdown", shutdownCommand)
@@ -122,7 +122,7 @@ func TestSubprocessSignalDuringFirstDataHookWaitsBeforeShutdown(t *testing.T) {
 			started := filepath.Join(directory, "first.started")
 			done := filepath.Join(directory, "first.done")
 			events := filepath.Join(directory, "events")
-			onFirstDataCommand := "printf started > " + unixQuote(started) + "; sleep 1; printf done > " + unixQuote(done) + "; printf first >> " + unixQuote(events)
+			onFirstDataCommand := "printf started > " + unixQuote(started) + "; sleep 1" + hookMarkerCommand(done) + " && printf first >> " + unixQuote(events)
 			shutdownCommand := "printf shutdown >> " + unixQuote(events)
 
 			cmd := exec.Command(binary, "--on-first-data", onFirstDataCommand, "--on-shutdown", shutdownCommand)
@@ -225,7 +225,7 @@ func TestSubprocessSignalDuringShutdownAfterEOF(t *testing.T) {
 			directory := t.TempDir()
 			started := filepath.Join(directory, "shutdown.started")
 			done := filepath.Join(directory, "shutdown.done")
-			shutdownCommand := "printf started >> " + unixQuote(started) + "; sleep 1; printf done > " + unixQuote(done)
+			shutdownCommand := "printf started >> " + unixQuote(started) + "; sleep 1" + hookMarkerCommand(done)
 
 			cmd := exec.Command(binary, "--on-shutdown", shutdownCommand)
 			cmd.Stdin = strings.NewReader("")

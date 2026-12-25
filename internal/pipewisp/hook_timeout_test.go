@@ -222,7 +222,9 @@ func hookMarkerCommand(path string) string {
 	if runtime.GOOS == "windows" {
 		return " & echo done > " + path
 	}
-	return "; printf done > " + unixQuote(path)
+	// A group kill can interrupt sleep before the shell itself stops.
+	// Only a successful wait should leave a completion marker.
+	return " && printf done > " + unixQuote(path)
 }
 
 func hookStartMarkerCommand(path string) string {

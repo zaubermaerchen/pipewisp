@@ -536,7 +536,7 @@ func TestSubprocessSingleTerminationDoesNotInterruptShutdownHook(t *testing.T) {
 
 	cmd := exec.Command(os.Args[0], "--verbose",
 		"--on-ready", "echo ready > "+unixQuote(ready)+"; exec sleep 30",
-		"--on-shutdown", "echo started > "+unixQuote(started)+"; sleep 1; echo done > "+unixQuote(done))
+		"--on-shutdown", "echo started > "+unixQuote(started)+"; sleep 1"+hookMarkerCommand(done))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
