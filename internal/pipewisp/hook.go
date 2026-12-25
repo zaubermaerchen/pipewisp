@@ -165,9 +165,10 @@ type hookExecution struct {
 }
 
 type hookStopResult struct {
-	outcomeErr   error // Stop/cleanup classification, distinct from the direct process result.
 	waitErr      error // Raw Cmd.Wait result, including exec.ErrWaitDelay.
-	waitReceived bool  // A nil waitErr is a successful result only when received.
+	processErr   error // Normalized direct process failure, if any.
+	boundaryErr  error // Boundary failure with the normalized wait error, if any.
+	boundaryDone bool  // The boundary reported os.ErrProcessDone.
 }
 
 func startHookExecution(command string, context hookContext, diagnostics io.Writer, beforeStart func()) (*hookExecution, error) {
@@ -213,38 +214,29 @@ func (execution *hookExecution) close() {
 	execution.boundary.close()
 }
 
-// stopAndWait stops an async hook during lifecycle cleanup without classifying
-// that intentional cancellation as a timeout or a hook failure. A wait result
-// already observed by the async owner is passed through so Cmd.Wait remains a
-// direct-process result, independent of descendant cleanup. It also returns
-// the raw wait result so cancellation can still diagnose a natural exit.
+// stopAndWait stops the boundary and collects the direct process result exactly
+// once. The caller may already have observed Cmd.Wait, even when the boundary
+// still contains descendants. Keep cancellation policy with the caller.
 func (execution *hookExecution) stopAndWait(waitErr error, waitReceived bool) hookStopResult {
-	if !waitReceived {
-		select {
-		case waitErr = <-execution.waitDone:
-			waitReceived = true
-		default:
-		}
-	}
 	stopErr := execution.boundary.stop(execution.hook)
 	if !waitReceived {
 		waitErr = <-execution.waitDone
-		waitReceived = true
 	}
 	normalizedWaitErr := normalizeHookWaitError(waitErr)
-	result := hookStopResult{waitErr: waitErr, waitReceived: waitReceived}
-	if stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
-		result.outcomeErr = wrapHookProcessError(errors.Join(&hookBoundaryStopError{err: stopErr}, normalizedWaitErr), execution.hook.ProcessState)
-	} else if errors.Is(stopErr, os.ErrProcessDone) {
-		if normalizedWaitErr == nil {
-			result.outcomeErr = os.ErrProcessDone
-		} else {
-			result.outcomeErr = errors.Join(os.ErrProcessDone, wrapHookProcessError(normalizedWaitErr, execution.hook.ProcessState))
-		}
-	} else {
-		result.outcomeErr = wrapHookProcessError(normalizedWaitErr, execution.hook.ProcessState)
+	state := execution.hook.ProcessState
+	result := hookStopResult{
+		waitErr:      waitErr,
+		processErr:   wrapHookProcessError(normalizedWaitErr, state),
+		boundaryDone: errors.Is(stopErr, os.ErrProcessDone),
+	}
+	if stopErr != nil && !result.boundaryDone {
+		result.boundaryErr = wrapHookProcessError(errors.Join(&hookBoundaryStopError{err: stopErr}, normalizedWaitErr), state)
 	}
 	return result
+}
+
+func (execution *hookExecution) processError(waitErr error) error {
+	return wrapHookProcessError(normalizeHookWaitError(waitErr), execution.hook.ProcessState)
 }
 
 func executeHookWithControl(command string, context hookContext, diagnostics io.Writer, timeout time.Duration, tracker *signalTracker, beforeStart func()) error {
@@ -297,8 +289,6 @@ func executeHookObservedWithTimer(command string, context hookContext, diagnosti
 		return &hookStartError{err: err}
 	}
 	defer execution.close()
-	hook := execution.hook
-	boundary := execution.boundary
 	waitDone := execution.waitDone
 	var sideEffectDone <-chan struct{}
 	if sideEffect != nil {
@@ -325,29 +315,17 @@ func executeHookObservedWithTimer(command string, context hookContext, diagnosti
 	}
 
 	for {
+		interrupted := false
 		select {
 		case err := <-waitDone:
-			return complete(wrapHookProcessError(normalizeHookWaitError(err), hook.ProcessState))
+			return complete(execution.processError(err))
 		case <-timeoutC:
 			if tracker != nil {
 				// A signal and the timer may become ready together. Signal status
 				// takes precedence when the signal was accepted during this hook.
 				tracker.poll()
-				if tracker.generationChanged(signalGeneration) {
-					select {
-					case waitErr := <-waitDone:
-						return complete(wrapHookProcessError(normalizeHookWaitError(waitErr), hook.ProcessState))
-					default:
-					}
-					return complete(stopHookAndWait(boundary, hook, waitDone, 0, tracker.firstSignal()))
-				}
+				interrupted = tracker.generationChanged(signalGeneration)
 			}
-			select {
-			case waitErr := <-waitDone:
-				return complete(wrapHookProcessError(normalizeHookWaitError(waitErr), hook.ProcessState))
-			default:
-			}
-			return complete(stopHookAndWait(boundary, hook, waitDone, timeout, nil))
 		case sig := <-signalC:
 			tracker.receive(sig)
 			// A forwarded copy of a signal recorded before this hook's
@@ -355,40 +333,38 @@ func executeHookObservedWithTimer(command string, context hookContext, diagnosti
 			if sig == nil || !tracker.generationChanged(signalGeneration) {
 				continue
 			}
-			select {
-			case waitErr := <-waitDone:
-				return complete(wrapHookProcessError(normalizeHookWaitError(waitErr), hook.ProcessState))
-			default:
-			}
-			return complete(stopHookAndWait(boundary, hook, waitDone, 0, tracker.firstSignal()))
+			interrupted = true
 		case <-signalDone:
 			if !tracker.generationChanged(signalGeneration) {
 				continue
 			}
-			select {
-			case waitErr := <-waitDone:
-				return complete(wrapHookProcessError(normalizeHookWaitError(waitErr), hook.ProcessState))
-			default:
-			}
-			return complete(stopHookAndWait(boundary, hook, waitDone, 0, tracker.firstSignal()))
+			interrupted = true
 		}
+		// A synchronous hook with a ready wait result has already completed.
+		select {
+		case waitErr := <-waitDone:
+			return complete(execution.processError(waitErr))
+		default:
+		}
+		if interrupted {
+			return complete(execution.stopSyncHook(0, tracker.firstSignal()))
+		}
+		return complete(execution.stopSyncHook(timeout, nil))
 	}
 }
 
-// stopHookAndWait keeps cancellation outcomes separate from natural exits while
-// waiting for Cmd.Wait to reap the directly-owned process.
-func stopHookAndWait(boundary *hookBoundary, hook *exec.Cmd, waitDone <-chan error, timeout time.Duration, signal os.Signal) error {
-	stopErr := boundary.stop(hook)
-	waitErr := <-waitDone
-	normalizedWaitErr := normalizeHookWaitError(waitErr)
-	if stopErr != nil && !errors.Is(stopErr, os.ErrProcessDone) {
-		return wrapHookProcessError(errors.Join(&hookBoundaryStopError{err: stopErr}, normalizedWaitErr), hook.ProcessState)
+// stopSyncHook classifies cancellation by whether stopping the boundary killed
+// the direct process.
+func (execution *hookExecution) stopSyncHook(timeout time.Duration, signal os.Signal) error {
+	result := execution.stopAndWait(nil, false)
+	if result.boundaryErr != nil {
+		return result.boundaryErr
 	}
-	if errors.Is(stopErr, os.ErrProcessDone) || !boundary.killedRoot(hook.ProcessState) {
-		return wrapHookProcessError(normalizedWaitErr, hook.ProcessState)
+	if result.boundaryDone || !execution.boundary.killedRoot(execution.hook.ProcessState) {
+		return result.processErr
 	}
 	if signal != nil {
-		return &hookSignalError{signal: signal, waitErr: waitErr}
+		return &hookSignalError{signal: signal, waitErr: result.waitErr}
 	}
 	return &hookTimeoutError{duration: timeout}
 }

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"sync"
 	"time"
 )
@@ -133,6 +131,7 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 	cancelled := false
 	waitDone := (<-chan error)(hook.execution.waitDone)
 	var waitErr error
+	var processErr error
 	waitReceived := false
 	directFailureReported := false
 	trackingFailureReported := false
@@ -155,32 +154,37 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 		waitErr = result
 		waitReceived = true
 		waitDone = nil
-		if result != nil && !errors.Is(result, exec.ErrWaitDelay) {
-			directFailure := fmt.Errorf("%s hook failed: %w", hook.name, wrapHookProcessError(normalizeHookWaitError(result), hook.execution.hook.ProcessState))
-			reportDiagnostic(hook.manager.diagnostics, directFailure)
+		processErr = hook.execution.processError(result)
+		if processErr != nil {
+			reportDiagnostic(hook.manager.diagnostics, fmt.Errorf("%s hook failed: %w", hook.name, processErr))
 			directFailureReported = true
 		}
 		return checkBoundary()
 	}
-	reportRecoveredWaitFailure := func(result hookStopResult) {
-		if !waitReceived && result.waitReceived {
-			if directFailure := recoveredAsyncHookFailure(hook.name, hook.execution, result.waitErr); directFailure != nil {
-				reportDiagnostic(hook.manager.diagnostics, directFailure)
-				directFailureReported = true
+	stop := func() hookStopResult {
+		// An observed direct exit can still leave descendants in the boundary.
+		// Collect a ready result now, but stop the boundary in either case.
+		recoveredErr, received := waitErr, waitReceived
+		if !received {
+			select {
+			case recoveredErr = <-waitDone:
+				received = true
+			default:
 			}
 		}
-	}
-	stopForShutdown := func() error {
-		result := hook.execution.stopAndWait(waitErr, waitReceived)
-		reportRecoveredWaitFailure(result)
-		return result.outcomeErr
+		result := hook.execution.stopAndWait(recoveredErr, received)
+		if !waitReceived && result.processErr != nil && !hook.execution.boundary.killedRoot(hook.execution.hook.ProcessState) {
+			reportDiagnostic(hook.manager.diagnostics, fmt.Errorf("%s hook failed: %w", hook.name, result.processErr))
+			directFailureReported = true
+		}
+		return result
 	}
 	finished := false
 	for !finished {
 		select {
 		case result := <-waitDone:
 			if !observeWait(result) {
-				err = wrapHookProcessError(normalizeHookWaitError(waitErr), hook.execution.hook.ProcessState)
+				err = processErr
 				finished = true
 				continue
 			}
@@ -190,13 +194,13 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 			}
 		case <-descendantC:
 			if !checkBoundary() {
-				err = wrapHookProcessError(normalizeHookWaitError(waitErr), hook.execution.hook.ProcessState)
+				err = processErr
 				finished = true
 			}
 		case <-timeoutC:
 			select {
 			case <-hook.manager.shutdown:
-				err = stopForShutdown()
+				err = stop().shutdownOutcome()
 				cancelled = true
 				finished = true
 				continue
@@ -206,13 +210,13 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 				select {
 				case result := <-waitDone:
 					if !observeWait(result) {
-						err = wrapHookProcessError(normalizeHookWaitError(waitErr), hook.execution.hook.ProcessState)
+						err = processErr
 						finished = true
 					}
 				default:
 				}
 			} else if !checkBoundary() {
-				err = wrapHookProcessError(normalizeHookWaitError(waitErr), hook.execution.hook.ProcessState)
+				err = processErr
 				finished = true
 			}
 			if finished {
@@ -220,16 +224,14 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 			}
 			select {
 			case <-hook.manager.shutdown:
-				err = stopForShutdown()
+				err = stop().shutdownOutcome()
 				cancelled = true
 			default:
-				result := stopAsyncHookAndWait(hook.execution, hook.timeout, waitErr, waitReceived)
-				err = result.outcomeErr
-				reportRecoveredWaitFailure(result)
+				err = stop().asyncTimeoutOutcome(hook.timeout)
 			}
 			finished = true
 		case <-hook.manager.shutdown:
-			err = stopForShutdown()
+			err = stop().shutdownOutcome()
 			cancelled = true
 			finished = true
 		}
@@ -238,9 +240,7 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 		descendantTicker.Stop()
 	}
 	if hook.manager.reporter != nil {
-		// Cleanup can return a bare sentinel after the direct process has exited;
-		// retain its available status so that race does not misreport the outcome.
-		hook.manager.reporter.hookEnd(hook.event, hook.started, wrapHookProcessError(err, hook.execution.hook.ProcessState))
+		hook.manager.reporter.hookEnd(hook.event, hook.started, err)
 	}
 	reportAsyncHookBoundaryStopError(hook.manager.diagnostics, hook.name, err)
 	if err != nil && !cancelled {
@@ -253,35 +253,25 @@ func (manager *asyncHookManager) wait(hook *asyncHook) {
 	}
 }
 
-func stopAsyncHookAndWait(execution *hookExecution, timeout time.Duration, waitErr error, waitReceived bool) hookStopResult {
-	// Timeout is an invocation outcome only while the boundary still owns a
-	// process. A concurrent natural exit can empty the boundary between the
-	// final check and stop, in which case it is not a timeout.
-	result := execution.stopAndWait(waitErr, waitReceived)
-	if errors.Is(result.outcomeErr, os.ErrProcessDone) {
-		var processErr *hookProcessError
-		if errors.As(result.outcomeErr, &processErr) {
-			result.outcomeErr = processErr
-		} else {
-			result.outcomeErr = nil
-		}
-		return result
+func (result hookStopResult) shutdownOutcome() error {
+	if result.boundaryErr != nil {
+		return result.boundaryErr
+	}
+	return result.processErr
+}
+
+func (result hookStopResult) asyncTimeoutOutcome(timeout time.Duration) error {
+	// A natural exit can empty the boundary between the final check and stop.
+	// Only report a timeout if the boundary still owned a process.
+	if result.boundaryDone {
+		return result.processErr
 	}
 	timeoutErr := &hookTimeoutError{duration: timeout}
 	var stopErr *hookBoundaryStopError
-	if errors.As(result.outcomeErr, &stopErr) {
-		result.outcomeErr = errors.Join(timeoutErr, stopErr)
-	} else {
-		result.outcomeErr = timeoutErr
+	if errors.As(result.boundaryErr, &stopErr) {
+		return errors.Join(timeoutErr, stopErr)
 	}
-	return result
-}
-
-func recoveredAsyncHookFailure(name string, execution *hookExecution, waitErr error) error {
-	if waitErr == nil || errors.Is(waitErr, exec.ErrWaitDelay) || execution.boundary.killedRoot(execution.hook.ProcessState) {
-		return nil
-	}
-	return fmt.Errorf("%s hook failed: %w", name, wrapHookProcessError(normalizeHookWaitError(waitErr), execution.hook.ProcessState))
+	return timeoutErr
 }
 
 func reportAsyncHookBoundaryStopError(diagnostics io.Writer, name string, err error) {

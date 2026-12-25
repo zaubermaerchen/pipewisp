@@ -265,29 +265,42 @@ func TestAsyncHookCompletedRootDoesNotTimeout(t *testing.T) {
 }
 
 func TestAsyncHookCompletedRootPreservesExitStatusDuringShutdown(t *testing.T) {
-	var diagnostics bytes.Buffer
-	manager := newAsyncHookManager(newVerboseReporter(&diagnostics, true))
-	close(manager.shutdown)
-	// Exercise both ready select cases with an already reaped successful hook.
-	for i := 0; i < 32; i++ {
-		execution, err := startHookExecution("exit 0", hookContext{event: "idle"}, manager.diagnostics, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		waitErr := <-execution.waitDone
-		if waitErr != nil {
-			execution.close()
-			t.Fatal(waitErr)
-		}
-		execution.waitDone <- waitErr
-		hook := &asyncHook{
-			manager: manager, name: "on-idle", event: "idle",
-			started: time.Now(), execution: execution, done: make(chan struct{}),
-		}
-		manager.wait(hook)
-	}
-	if got := diagnostics.String(); strings.Count(got, "type=hook event=idle state=exit exit_code=0 ") != 32 || strings.Contains(got, "state=error") {
-		t.Fatalf("diagnostics = %q, want successful terminal records for all completed hooks", got)
+	for _, tt := range []struct {
+		code     string
+		failures int
+	}{
+		{code: "0", failures: 0},
+		{code: "7", failures: 1},
+	} {
+		t.Run("exit "+tt.code, func(t *testing.T) {
+			var diagnostics bytes.Buffer
+			manager := newAsyncHookManager(newVerboseReporter(&diagnostics, true))
+			close(manager.shutdown)
+			// Make both shutdown and the reaped root's result ready. Whichever
+			// wins the select must preserve the exit status and report it once.
+			for i := 0; i < 32; i++ {
+				diagnostics.Reset()
+				execution, err := startHookExecution("exit "+tt.code, hookContext{event: "idle"}, manager.diagnostics, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitErr := <-execution.waitDone
+				execution.waitDone <- waitErr
+				hook := &asyncHook{
+					manager: manager, name: "on-idle", event: "idle",
+					started: time.Now(), execution: execution, done: make(chan struct{}),
+				}
+				manager.wait(hook)
+
+				got := diagnostics.String()
+				if strings.Count(got, "type=hook event=idle state=") != 1 || !strings.Contains(got, "state=exit exit_code="+tt.code+" ") {
+					t.Fatalf("expected one terminal record with exit code %s, got %q", tt.code, got)
+				}
+				if strings.Count(got, "on-idle hook failed:") != tt.failures {
+					t.Fatalf("expected %d failure diagnostics, got %q", tt.failures, got)
+				}
+			}
+		})
 	}
 }
 
