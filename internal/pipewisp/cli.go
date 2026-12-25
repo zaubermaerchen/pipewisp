@@ -1,3 +1,5 @@
+//declscope:private
+
 package pipewisp
 
 // This file parses command-line options and renders the usage text.
@@ -13,6 +15,7 @@ import (
 	"unicode/utf8"
 )
 
+//declscope:shared
 type options struct {
 	name             string
 	nameSet          bool
@@ -45,6 +48,8 @@ type options struct {
 
 // Keep parsing explicit: option-specific validation and error precedence are public
 // contracts, not a grammar generated from the help/description metadata.
+//
+//declscope:shared
 func parseArgs(args []string) (options, bool, error) {
 	// -h and --help win over every other argument, wherever they appear and
 	// whether or not the rest would parse. Only an exact match counts, so the
@@ -305,6 +310,7 @@ func isBidiControl(r rune) bool {
 	}
 }
 
+//declscope:shared
 func printUsage(out io.Writer) error {
 	var usage strings.Builder
 	usage.WriteString("Usage: pipewisp")

@@ -1,3 +1,4 @@
-# Opt in one boundary at a time. Unannotated declarations keep Go's package scope.
+# Unexported declarations keep package scope unless a declaration or file
+# directive sets a different scope.
 defaults:
   unexported: shared

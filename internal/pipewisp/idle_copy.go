@@ -1,3 +1,5 @@
+//declscope:shared(test)
+
 package pipewisp
 
 // This file adapts idle observation to pipewisp hooks, interruption, and writes.
@@ -170,6 +172,7 @@ type idleCopyRunner struct {
 	done         completion
 }
 
+//declscope:shared
 func runIdleCopy(opts options, in io.Reader, out io.Writer, hooks *hookRunner, state *lifecycleState, asyncHooks *asyncHookManager) completion {
 	diagnostics, tracker := hooks.diagnostics, hooks.tracker
 	writer := newIdleWritePump(out)
