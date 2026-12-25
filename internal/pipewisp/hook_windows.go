@@ -1,5 +1,7 @@
 //go:build windows
 
+//declscope:namespace hookWindows
+
 package pipewisp
 
 // This file selects cmd.exe and defines the Windows hook process-tree boundary.
@@ -18,9 +20,12 @@ import (
 const hookJobTerminationExitCode uint32 = 1
 
 type hookBoundary struct {
-	job             windows.Handle
+	//declscope:private
+	job windows.Handle
+	//declscope:private
 	rootExitedFirst bool
-	tracked         bool
+	//declscope:private
+	tracked bool
 }
 
 // hookJobObjectBasicAccountingInformation mirrors the Windows SDK structure;

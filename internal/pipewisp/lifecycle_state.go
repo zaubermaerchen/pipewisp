@@ -45,6 +45,7 @@ func (state *lifecycleState) writer(out io.Writer) io.Writer {
 	return &countingWriter{out: out, state: state}
 }
 
+//declscope:private
 type countingWriter struct {
 	out   io.Writer
 	state *lifecycleState

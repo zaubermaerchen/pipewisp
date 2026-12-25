@@ -12,10 +12,12 @@ import (
 )
 
 type verboseReporter struct {
-	out       io.Writer
-	enabled   bool
-	prefix    string
-	mu        sync.Mutex
+	out     io.Writer
+	enabled bool
+	prefix  string
+	//declscope:shared(test)
+	mu sync.Mutex
+	//declscope:private
 	lineStart bool
 }
 

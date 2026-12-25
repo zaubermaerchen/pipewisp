@@ -12,9 +12,12 @@ import (
 )
 
 type hookBoundary struct {
+	//declscope:shared(test)
 	rootExited bool
-	pgid       int
-	tracked    bool
+	//declscope:private
+	pgid int
+	//declscope:private
+	tracked bool
 }
 
 func newShellCommand(command string) *exec.Cmd {
