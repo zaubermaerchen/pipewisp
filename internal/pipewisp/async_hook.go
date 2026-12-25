@@ -16,10 +16,14 @@ type asyncHookManager struct {
 	events      *eventEmitter
 	dryRun      bool
 
-	mu       sync.Mutex
-	hooks    map[*asyncHook]struct{}
+	//declscope:shared(test)
+	mu sync.Mutex
+	//declscope:shared(test)
+	hooks map[*asyncHook]struct{}
+	//declscope:private
 	shutdown chan struct{}
-	stopped  bool
+	//declscope:private
+	stopped bool
 }
 
 type asyncHook struct {

@@ -18,10 +18,14 @@ type completion struct {
 }
 
 type signalTracker struct {
-	signals    <-chan os.Signal
-	first      os.Signal
-	mu         sync.Mutex
-	notify     chan struct{}
+	signals <-chan os.Signal
+	//declscope:shared(test)
+	first os.Signal
+	//declscope:private
+	mu sync.Mutex
+	//declscope:private
+	notify chan struct{}
+	//declscope:private
 	generation uint64
 	// forwarded marks a tracker whose signals channel is fed by
 	// forwardSignals. That goroutine records every delivered signal itself,

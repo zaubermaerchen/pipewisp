@@ -13,11 +13,16 @@ type firstDataReader struct {
 	hook     func(hookContext) error
 	event    func() hookContext
 	finished chan struct{}
-	mu       sync.Mutex
-	running  bool
+	//declscope:private
+	mu sync.Mutex
+	//declscope:private
+	running bool
+	//declscope:private
 	canceled bool
-	done     bool
-	failed   bool
+	//declscope:private
+	done bool
+	//declscope:private
+	failed bool
 }
 
 type firstDataHookError struct {
