@@ -100,7 +100,7 @@ func TestIdleSignalDuringFirstDataHookWaitsBeforeShutdown(t *testing.T) {
 			started := filepath.Join(directory, "first.started")
 			done := filepath.Join(directory, "first.done")
 			events := filepath.Join(directory, "events")
-			onFirstData := "printf x > " + unixQuote(started) + "; sleep 1; printf x > " + unixQuote(done) + "; printf first >> " + unixQuote(events)
+			onFirstData := "printf x > " + unixQuote(started) + "; sleep 1" + hookMarkerCommand(done) + " && printf first >> " + unixQuote(events)
 			shutdown := "printf shutdown >> " + unixQuote(events)
 			signals := make(chan os.Signal, 1)
 			tracker := &signalTracker{signals: signals}

@@ -80,7 +80,7 @@ func TestHookTimeoutPreservesExternalRootSIGKILL(t *testing.T) {
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "child.completed")
 	root := filepath.Join(directory, "root.pid")
-	childCommand := "sleep 1; printf done > " + unixQuote(completed)
+	childCommand := "sleep 1" + hookMarkerCommand(completed)
 	command := unixHookPIDMarkerCommand(root, "$$") + "; sh -c " + unixQuote(childCommand) + " & " + unixHookPIDMarkerCommand(child, "$!") + "; kill -KILL $$"
 
 	var diagnostics bytes.Buffer
@@ -128,7 +128,7 @@ func TestHookSignalStopsDescendantAfterRootNaturalExit(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "completed")
-	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 2; printf done > " + unixQuote(completed)
+	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 2" + hookMarkerCommand(completed)
 	command := "sh -c " + unixQuote(childCommand) + " &"
 
 	signals := make(chan os.Signal, 1)
@@ -162,7 +162,7 @@ func TestAsyncHookRetainsBoundaryAfterRootNaturalExit(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "completed")
-	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 3; printf done > " + unixQuote(completed)
+	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 3" + hookMarkerCommand(completed)
 	command := "sh -c " + unixQuote(childCommand) + " &"
 
 	manager := newAsyncHookManager(io.Discard)
@@ -182,7 +182,7 @@ func TestAsyncHookRetainsBoundaryWithClosedOutput(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "completed")
-	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 3; printf done > " + unixQuote(completed)
+	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 3" + hookMarkerCommand(completed)
 	command := "sh -c " + unixQuote(childCommand) + " >/dev/null 2>&1 &"
 
 	var diagnostics bytes.Buffer
@@ -214,7 +214,7 @@ func TestAsyncHookRetainedChildTimeoutReportsTimeout(t *testing.T) {
 	child := filepath.Join(directory, "child.pid")
 	completed := filepath.Join(directory, "completed")
 	rootExited := filepath.Join(directory, "root.pid")
-	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 5; printf done > " + unixQuote(completed)
+	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sleep 5" + hookMarkerCommand(completed)
 	command := unixHookPIDMarkerCommand(rootExited, "$$") + "; sh -c " + unixQuote(childCommand) + " >/dev/null 2>&1 &"
 	events := make(chan string, 16)
 	var diagnostics bytes.Buffer
@@ -331,8 +331,8 @@ func TestHookCancellationDoesNotStopUnrelatedProcess(t *testing.T) {
 }
 
 func unixHookProcessTreeCommand(child, grandchild, childCompleted, grandchildCompleted string) string {
-	grandchildCommand := unixHookPIDMarkerCommand(grandchild, "$$") + "; sleep 1; printf done > " + unixQuote(grandchildCompleted)
-	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sh -c " + unixQuote(grandchildCommand) + " & wait; printf done > " + unixQuote(childCompleted)
+	grandchildCommand := unixHookPIDMarkerCommand(grandchild, "$$") + "; sleep 1" + hookMarkerCommand(grandchildCompleted)
+	childCommand := unixHookPIDMarkerCommand(child, "$$") + "; sh -c " + unixQuote(grandchildCommand) + " & wait \"$!\"" + hookMarkerCommand(childCompleted)
 	return "sh -c " + unixQuote(childCommand) + " & wait"
 }
 
