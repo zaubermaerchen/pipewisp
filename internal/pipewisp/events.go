@@ -27,11 +27,15 @@ type sideEffectEventRecord struct {
 }
 
 type eventEmitter struct {
+	//declscope:shared(test)
 	file        *os.File
 	diagnostics io.Writer
-	mu          sync.Mutex
-	disabled    bool
-	closed      bool
+	//declscope:private
+	mu sync.Mutex
+	//declscope:private
+	disabled bool
+	//declscope:private
+	closed bool
 }
 
 // duplicateEventFileHook is replaceable by tests, which cannot make a valid

@@ -27,10 +27,13 @@ const postTerminationWriteGrace = 100 * time.Millisecond
 // abandoned goroutine stays blocked until the writer unblocks or the process
 // ends; dropping diagnostics is allowed on termination (shared spec C4.3, C6).
 type diagnosticGate struct {
-	out        io.Writer
+	out io.Writer
+	//declscope:shared(test)
 	terminated chan struct{}
-	once       sync.Once
-	abandoned  atomic.Int32
+	//declscope:private
+	once sync.Once
+	//declscope:private
+	abandoned atomic.Int32
 }
 
 func newDiagnosticGate(out io.Writer) *diagnosticGate {
