@@ -101,6 +101,21 @@ $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 if ($actual -ne $expected) { throw "checksum mismatch: $archive" }
 ```
 
+For releases after `v0.8.0`, verify the archive's build provenance before
+extracting it. With the GitHub CLI and the shell variables from the Linux
+example above, check that the release workflow built the archive from the
+expected tag:
+
+```sh
+gh attestation verify "$archive" \
+  --repo zaubermaerchen/pipewisp \
+  --source-ref "refs/tags/$version" \
+  --signer-workflow zaubermaerchen/pipewisp/.github/workflows/release.yml
+```
+
+If you know the expected commit, add `--source-digest "$commit"` with
+`commit` set to the full commit SHA.
+
 Each release archive contains the `pipewisp` binary, `LICENSE`, `README.md`, and `docs/SPEC.md`.
 
 ## Usage
