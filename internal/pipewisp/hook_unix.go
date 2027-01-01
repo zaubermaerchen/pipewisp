@@ -59,14 +59,24 @@ func (boundary *hookBoundary) stop(hook *exec.Cmd) error {
 		boundary.rootExited = true
 		return os.ErrProcessDone
 	}
-	// Kill the shell before the group. Otherwise the shell can observe a
-	// child dying from the group kill and exit normally before receiving its
-	// own signal, masking the cancellation.
-	rootErr := hook.Process.Kill()
+	// Stop the shell from resuming after a child dies in the group kill.
+	// Killing it individually first can leave a zombie-only group, for
+	// which macOS can return EPERM instead of delivering the group signal.
+	rootErr := hook.Process.Signal(syscall.SIGSTOP)
 	if errors.Is(rootErr, os.ErrProcessDone) {
 		boundary.rootExited = true
 	}
 	groupErr := boundary.killGroup(boundary.pgid)
+	if groupErr != nil && !boundary.rootExited {
+		// Even on ESRCH, do not leave a stopped shell blocking Cmd.Wait.
+		// Keep real group errors so failures to stop descendants are visible.
+		killErr := hook.Process.Kill()
+		if rootErr == nil {
+			rootErr = killErr
+		} else if !errors.Is(killErr, os.ErrProcessDone) {
+			rootErr = errors.Join(rootErr, killErr)
+		}
+	}
 	if groupErr == nil || errors.Is(groupErr, syscall.ESRCH) {
 		boundary.tracked = false
 	}

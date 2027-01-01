@@ -7,6 +7,7 @@ package pipewisp
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -60,29 +61,23 @@ func TestHookTimeoutWhenChildStopsFirstInProcessGroup(t *testing.T) {
 	}()
 
 	waitForHookProcessMarker(t, child)
-	contents, err := os.ReadFile(child)
-	if err != nil {
-		t.Fatal(err)
-	}
-	childPID, err := strconv.Atoi(string(contents))
-	if err != nil {
-		t.Fatal(err)
+	childPID, err := strconv.Atoi(readMarker(t, child))
+	if err != nil || childPID <= 0 {
+		t.Fatalf("invalid child PID %d: %v", childPID, err)
 	}
 
 	killGroup := execution.boundary.killGroup
 	execution.boundary.killGroup = func(pgid int) error {
-		// Deliver the group kill to the child first and let the shell's wait
-		// return before delivering it to the rest of the group. A shell still
-		// running at this point will finish with exit 0.
+		// Deliver the group kill to the child first, once the shell can
+		// no longer resume and exit successfully.
+		if err := waitForUnixHookStop(pgid); err != nil {
+			// Wait4 may have collected a terminal status. Carry the test
+			// failure through the boundary error so Cmd.Wait does not have
+			// to supply a process state in that case.
+			return errors.Join(fmt.Errorf("shell was not stopped before group SIGKILL: %w", err), killGroup(pgid))
+		}
 		if err := syscall.Kill(childPID, syscall.SIGKILL); err != nil {
 			t.Errorf("child SIGKILL error = %v", err)
-			return killGroup(pgid)
-		}
-		select {
-		case waitErr := <-execution.waitDone:
-			execution.waitDone <- waitErr
-		case <-time.After(2 * time.Second):
-			t.Error("shell did not exit after the child stopped")
 		}
 		return killGroup(pgid)
 	}
@@ -92,6 +87,70 @@ func TestHookTimeoutWhenChildStopsFirstInProcessGroup(t *testing.T) {
 	var timeoutErr *hookTimeoutError
 	if !errors.As(err, &timeoutErr) {
 		t.Fatalf("stopSyncHook() error = %v, want hook timeout", err)
+	}
+}
+
+func waitForUnixHookStop(pid int) error {
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var status syscall.WaitStatus
+		waited, err := syscall.Wait4(pid, &status, syscall.WUNTRACED|syscall.WNOHANG, nil)
+		if err != nil && !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+		if waited == pid {
+			// BSD WaitStatus can report SIGSTOP as Continued. Without
+			// WCONTINUED, the only nonterminal result here is a stop.
+			if !status.Exited() && !status.Signaled() {
+				return nil
+			}
+			return fmt.Errorf("wait status = %#x, want SIGSTOP", status)
+		}
+		select {
+		case <-deadline.C:
+			return errors.New("waiting for SIGSTOP timed out")
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestHookGroupStopFailureStillReapsShell(t *testing.T) {
+	execution, err := startHookExecution("exec sleep 30", hookContext{event: "ready"}, io.Discard, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execution.close()
+	execution.boundary.killGroup = func(int) error { return syscall.EPERM }
+	done := make(chan error, 1)
+	go func() {
+		done <- execution.stopSyncHook(time.Second, nil)
+	}()
+	select {
+	case err := <-done:
+		var boundaryErr *hookBoundaryStopError
+		if !errors.As(err, &boundaryErr) || !errors.Is(err, syscall.EPERM) {
+			t.Fatalf("stopSyncHook() error = %v, want boundary stop EPERM", err)
+		}
+		if !processStateKilledByPipewisp(execution.hook.ProcessState) {
+			t.Fatalf("shell state = %v, want SIGKILL", execution.hook.ProcessState)
+		}
+	case <-time.After(2 * time.Second):
+		_ = execution.hook.Process.Kill()
+		<-done
+		t.Fatal("group stop failure left the shell stopped without reaping it")
+	}
+}
+
+func TestHookTimeoutStopsSingleProcess(t *testing.T) {
+	for attempt := 1; attempt <= 20; attempt++ {
+		err := executeHookWithControl("exec sleep 30", hookContext{event: "ready"}, io.Discard, 5*time.Millisecond, nil, nil)
+		var timeoutErr *hookTimeoutError
+		if !errors.As(err, &timeoutErr) {
+			t.Fatalf("attempt %d: hook error = %v, want hook timeout", attempt, err)
+		}
 	}
 }
 
