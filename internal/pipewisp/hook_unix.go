@@ -14,6 +14,8 @@ import (
 type hookBoundary struct {
 	//declscope:shared(test)
 	rootExited bool
+	//declscope:shared(test)
+	killGroup func(int) error
 	//declscope:private
 	pgid int
 	//declscope:private
@@ -29,7 +31,9 @@ func newShellCommand(command string) *exec.Cmd {
 }
 
 func newHookBoundary() (*hookBoundary, error) {
-	return &hookBoundary{}, nil
+	return &hookBoundary{killGroup: func(pgid int) error {
+		return syscall.Kill(-pgid, syscall.SIGKILL)
+	}}, nil
 }
 
 func (boundary *hookBoundary) start(hook *exec.Cmd) error {
@@ -47,29 +51,39 @@ func (boundary *hookBoundary) stop(hook *exec.Cmd) error {
 		boundary.tracked = false
 		return os.ErrProcessDone
 	}
-	// Observe whether the root process is still alive without terminating it.
-	// The process group kill below is the only stop operation so descendants
-	// cannot be left running while the shell exits naturally on its own.
-	rootErr := hook.Process.Signal(syscall.Signal(0))
+	running, checkErr := boundary.hasRunningProcesses()
+	if checkErr != nil {
+		return checkErr
+	}
+	if !running {
+		boundary.rootExited = true
+		return os.ErrProcessDone
+	}
+	// Stop the shell from resuming after a child dies in the group kill.
+	// Killing it individually first can leave a zombie-only group, for
+	// which macOS can return EPERM instead of delivering the group signal.
+	rootErr := hook.Process.Signal(syscall.SIGSTOP)
 	if errors.Is(rootErr, os.ErrProcessDone) {
 		boundary.rootExited = true
 	}
-	running, checkErr := boundary.hasRunningProcesses()
-	if checkErr != nil {
-		return combineHookStopErrors(rootErr, checkErr)
-	}
-	if !running {
-		return combineHookStopErrors(rootErr, os.ErrProcessDone)
-	}
-	groupErr := syscall.Kill(-boundary.pgid, syscall.SIGKILL)
-	if groupErr == nil {
-		boundary.tracked = false
-		// A naturally exited root can still own descendants. Once the group
-		// was observed active and stopped, process cancellation is complete;
-		// do not let the root's old ProcessDone result mask that outcome.
-		if errors.Is(rootErr, os.ErrProcessDone) {
-			return nil
+	groupErr := boundary.killGroup(boundary.pgid)
+	if groupErr != nil && !boundary.rootExited {
+		// Even on ESRCH, do not leave a stopped shell blocking Cmd.Wait.
+		// Keep real group errors so failures to stop descendants are visible.
+		killErr := hook.Process.Kill()
+		if rootErr == nil {
+			rootErr = killErr
+		} else if !errors.Is(killErr, os.ErrProcessDone) {
+			rootErr = errors.Join(rootErr, killErr)
 		}
+	}
+	if groupErr == nil || errors.Is(groupErr, syscall.ESRCH) {
+		boundary.tracked = false
+	}
+	// A naturally exited root can still own descendants. A successful group
+	// kill is cancellation even when only the descendants were stopped.
+	if groupErr == nil && errors.Is(rootErr, os.ErrProcessDone) {
+		return nil
 	}
 	return combineHookStopErrors(rootErr, groupErr)
 }
