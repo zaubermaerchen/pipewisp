@@ -42,6 +42,59 @@ func TestHookTimeoutStopsOrdinaryChildAndGrandchild(t *testing.T) {
 	assertHookProcessTreeNotCompleted(t, childCompleted, grandchildCompleted)
 }
 
+func TestHookTimeoutWhenChildStopsFirstInProcessGroup(t *testing.T) {
+	child := filepath.Join(t.TempDir(), "child.pid")
+	command := "sleep 30 & " + unixHookPIDMarkerCommand(child, "$!") + "; wait \"$!\"; exit 0"
+	execution, err := startHookExecution(command, hookContext{event: "ready"}, io.Discard, nil)
+	if err != nil {
+		t.Fatalf("startHookExecution() error = %v", err)
+	}
+	pgid := execution.hook.Process.Pid
+	defer execution.close()
+	stopped := false
+	defer func() {
+		if !stopped {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			<-execution.waitDone
+		}
+	}()
+
+	waitForHookProcessMarker(t, child)
+	contents, err := os.ReadFile(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childPID, err := strconv.Atoi(string(contents))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	killGroup := execution.boundary.killGroup
+	execution.boundary.killGroup = func(pgid int) error {
+		// Deliver the group kill to the child first and let the shell's wait
+		// return before delivering it to the rest of the group. A shell still
+		// running at this point will finish with exit 0.
+		if err := syscall.Kill(childPID, syscall.SIGKILL); err != nil {
+			t.Errorf("child SIGKILL error = %v", err)
+			return killGroup(pgid)
+		}
+		select {
+		case waitErr := <-execution.waitDone:
+			execution.waitDone <- waitErr
+		case <-time.After(2 * time.Second):
+			t.Error("shell did not exit after the child stopped")
+		}
+		return killGroup(pgid)
+	}
+
+	err = execution.stopSyncHook(time.Second, nil)
+	stopped = true
+	var timeoutErr *hookTimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("stopSyncHook() error = %v, want hook timeout", err)
+	}
+}
+
 func TestHookSignalStopsOrdinaryChildAndGrandchild(t *testing.T) {
 	directory := t.TempDir()
 	child := filepath.Join(directory, "child.pid")
